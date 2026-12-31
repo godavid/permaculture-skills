@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "numpy==2.6.0",
+#     "numpy==2.5.5",
 #     "pyogrio==0.13.0",
 #     "pyproj==3.8.0",
 #     "rasterio==1.5.2",

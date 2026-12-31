@@ -1,0 +1,291 @@
+"""Writes the result folder of make_plan: one map page and files for GPS, GIS and stake-out."""
+from __future__ import annotations
+
+import base64
+import csv
+from html import escape
+import io
+import json
+import math
+import shutil
+from xml.sax.saxutils import escape as xml
+
+import geopandas as gpd
+import numpy as np
+from PIL import Image
+import rasterio
+from rasterio.windows import from_bounds
+import shapely
+
+MAX_PIXELS = 1400
+
+
+def hillshade(path, bounds):
+    """Shaded relief of the site as a small PNG, with its true extent."""
+    with rasterio.open(path) as src:
+        window = from_bounds(*bounds, src.transform).round_offsets().round_lengths()
+        step = max(1, math.ceil(max(window.width, window.height) / MAX_PIXELS))
+        z = src.read(1, window=window, boundless=True, masked=True,
+                     out_shape=(math.ceil(window.height / step), math.ceil(window.width / step))).astype(float)
+        left, bottom, right, top = src.window_bounds(window)
+    cell = (right - left) / z.shape[1]
+    empty = np.ma.getmaskarray(z)
+    z = z.filled(float(z.mean()) if z.count() else 0.0)
+    gy, gx = np.gradient(z, cell)
+    # Stretch gentle land, otherwise farm slopes look flat.
+    spread = max(float(np.percentile(np.hypot(gx, gy), 90)), 1e-3)
+    gx, gy = gx * 0.6 / spread, gy * 0.6 / spread
+    light = (1 + 0.7 * gx + 0.7 * gy) / (np.sqrt(1 + gx ** 2 + gy ** 2) * math.sqrt(2))
+    grey = np.clip(150 + 105 * light, 0, 255).astype("uint8")
+    grey[empty] = 255
+    buffer = io.BytesIO()
+    Image.fromarray(grey).save(buffer, "PNG", optimize=True)
+    return base64.b64encode(buffer.getvalue()).decode(), (left, bottom, right, top)
+
+
+def path_data(geometries, ox, oy):
+    parts = []
+    for g in shapely.get_parts(shapely.get_parts(list(geometries))):
+        lines = [g.exterior, *g.interiors] if g.geom_type == "Polygon" else [g] if g.geom_type == "LineString" else []
+        for line in lines:
+            xy = shapely.get_coordinates(line.simplify(0.1))
+            parts.append("M" + "L".join(f"{x - ox:.1f} {oy - y:.1f}" for x, y in xy))
+    return "".join(parts)
+
+
+def exports(project, summary, plan, folder):
+    """KML and GPX in longitude/latitude for phones and GPS, GeoPackage in the site's own projection."""
+    source = project.folder / "plans" / plan["id"]
+    rows = project.layer(f"plans/{plan['id']}/pattern.gpkg", "rows").sort_values("id")
+    name = plan["family"]
+    label = f"{summary['name']} – {plan['title']}"
+    lines = [(f"Row {r.id}", [(f"{x:.7f}", f"{y:.7f}") for x, y in shapely.get_coordinates(r.geometry)])
+             for r in rows.to_crs(4326).itertuples()]
+    marks = "".join(
+        f"<Placemark><name>{xml(n)}</name><LineString><tessellate>1</tessellate><coordinates>"
+        + " ".join(f"{x},{y}" for x, y in c) + "</coordinates></LineString></Placemark>" for n, c in lines)
+    (folder / f"{name}-rows.kml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
+        f"<name>{xml(label)}</name>{marks}</Document></kml>\n", encoding="utf-8")
+    tracks = "".join(f"<trk><name>{xml(n)}</name><trkseg>"
+                     + "".join(f'<trkpt lat="{y}" lon="{x}"/>' for x, y in c) + "</trkseg></trk>" for n, c in lines)
+    (folder / f"{name}-rows.gpx").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="keyline-design" '
+        f'xmlns="http://www.topografix.com/GPX/1/1">{tracks}</gpx>\n', encoding="utf-8")
+    files = [f"{name}-rows.kml", f"{name}-rows.gpx"]
+    for original, copy in (("pattern.gpkg", "plan.gpkg"), ("passes.gpkg", "passes.gpkg"),
+                           ("stakeout-stake_points.csv", "stakes.csv")):
+        if (source / original).exists():
+            shutil.copyfile(source / original, folder / f"{name}-{copy}")
+            files.append(f"{name}-{copy}")
+    if summary["answers"]["use"] != "subsoiling":
+        table = []
+        for r in rows.itertuples():
+            at = np.arange(0, r.geometry.length + 1e-9, plan["tree_spacing_m"])
+            table.extend((r.id, i, p) for i, p in enumerate(shapely.line_interpolate_point(r.geometry, at), 1))
+        world = gpd.GeoSeries([t[2] for t in table], crs=rows.crs).to_crs(4326)
+        with open(folder / f"{name}-trees.csv", "w", newline="", encoding="utf-8") as f:
+            out = csv.writer(f)
+            out.writerow(["row", "tree", "x", "y", "lon", "lat"])
+            out.writerows([row, i, f"{p.x:.2f}", f"{p.y:.2f}", f"{q.x:.7f}", f"{q.y:.7f}"]
+                          for (row, i, p), q in zip(table, world))
+        files.append(f"{name}-trees.csv")
+    return files
+
+
+def nice(length):
+    base = 10 ** math.floor(math.log10(length))
+    return max(b * base for b in (1, 2, 5) if b * base <= length)
+
+
+def write(project, summary):
+    folder = project.folder / "result"
+    folder.mkdir()
+    land = shapely.union_all(project.layer("data/boundary.gpkg", "boundary").geometry.values)
+    span = max(land.bounds[2] - land.bounds[0], land.bounds[3] - land.bounds[1])
+    x0, y0, x1, y1 = land.buffer(0.04 * span).bounds
+    image, (il, ib, ir, it) = hillshade(project.folder / "data" / "dem.tif", (x0, y0, x1, y1))
+    clip = land.buffer(0.02 * span)
+
+    def drawn(css, geometries):
+        return f'<path class="{css}" d="{path_data(geometries, x0, y1)}"/>'
+
+    def layer(css, file, name, near=False):
+        shapes = project.layer(file, name).geometry.values
+        return drawn(css, shapely.intersection(shapes, clip) if near and len(shapes) else shapes)
+
+    svg = [f'<image href="data:image/png;base64,{image}" x="{il - x0:.1f}" y="{y1 - it:.1f}" '
+           f'width="{ir - il:.1f}" height="{it - ib:.1f}" preserveAspectRatio="none"/>',
+           layer("excluded", "base/landform.gpkg", "excluded_areas"),
+           layer("ridge", "base/landform.gpkg", "ridge_lines", near=True),
+           layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
+    for p in summary["plans"]:
+        source = f"plans/{p['id']}"
+        flags = project.layer(f"{source}/metrics.gpkg", "water_flags")
+        if len(flags):
+            flags = flags[flags.reason == "toward_valley"]
+        p["files"] = exports(project, summary, p, folder)
+        svg.append(f'<g class="plan" id="plan-{p["family"]}">'
+                   + layer("headland", f"{source}/pattern.gpkg", "headlands")
+                   + layer("pass", f"{source}/passes.gpkg", "passes")
+                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags.geometry.values) + "</g>")
+    if not summary["sketch"]:
+        lines = project.layer("base/guidelines.gpkg", "start_lines")
+        used = project.config["decisions"]["guideline_directions"]["value"]
+        svg.append(drawn("keyline", lines[lines.id.isin(used)].geometry.values))
+    svg.append(drawn("boundary", [land]))
+    points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
+    if len(points):
+        chosen = project.config["decisions"].get("keypoints", {}).get("value", [])
+        points = points[points.id.isin(chosen)] if chosen else points[
+            (points.type_name == "A") & (points.at_mouth == 0) & points.within(clip)]
+    width, height = x1 - x0, y1 - y0
+    r = max(width, height) / 130
+    for q in points.itertuples():
+        x, y = q.geometry.x - x0, y1 - q.geometry.y
+        svg.append(f'<circle class="key" cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"/><text x="{x + 1.6 * r:.1f}" '
+                   f'y="{y - r:.1f}" font-size="{2.6 * r:.1f}">{escape(q.id)} · {q.z_m:.1f} m</text>')
+    bar = nice(width / 4)
+    svg.append(f'<path class="bar" d="M{2 * r:.1f} {height - 2 * r:.1f}h{bar}"/>'
+               f'<text x="{2 * r:.1f}" y="{height - 3.5 * r:.1f}" font-size="{2.6 * r:.1f}">{bar:g} m</text>')
+    (folder / "plan.json").write_text(json.dumps(summary, indent=2, default=float) + "\n", encoding="utf-8")
+    (folder / "map.html").write_text(page(summary, "".join(svg), width, height), encoding="utf-8")
+
+
+STYLE = """
+:root{color-scheme:light;--ink:#1d2420;--soft:#5b655f;--line:#d9ddd8}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;color:var(--ink);background:#fff}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px}
+h2{font-size:19px;margin:36px 0 8px}
+.lead{max-width:70ch;margin:0 0 16px}
+.meta,.about{color:var(--soft);margin:8px 0;max-width:80ch}
+.map{display:block;width:100%;height:auto;max-height:82vh;border:1px solid var(--line)}
+.map path,.legend path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.map .excluded{fill:#7774;stroke:#777;stroke-width:1}
+.map .headland{fill:#d8b24a66}
+.valley{stroke:#1f6fb5;stroke-width:2.5}
+.ridge{stroke:#8a5a2b;stroke-width:2;stroke-dasharray:6 4}
+.row{stroke:#1f7a3f;stroke-width:2.2}
+.pass{stroke:#5b8f6c;stroke-width:1;stroke-dasharray:3 3}
+.flag{stroke:#d1351b;stroke-width:4}
+.keyline{stroke:#111;stroke-width:2.5;stroke-dasharray:10 4}
+.boundary{stroke:#111;stroke-width:2}
+.bar{stroke:#111;stroke-width:4}
+.key{fill:#fff;stroke:#111;stroke-width:2;vector-effect:non-scaling-stroke}
+.map text{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:3px;vector-effect:non-scaling-stroke}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;border:0;padding:0;margin:0 0 12px}
+.tabs label{cursor:pointer;position:relative}
+.tabs input{position:absolute;opacity:0}
+.tabs span{display:block;padding:9px 14px;border:1px solid var(--line);border-radius:6px}
+.tabs input:checked+span{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tabs input:focus-visible+span{outline:3px solid #1f6fb5}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;list-style:none;padding:0;margin:10px 0;font-size:14px}
+.legend svg{width:24px;height:8px;margin-right:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:8px 12px 8px 0;border-bottom:1px solid var(--line)}
+tbody th{font-weight:500;color:var(--soft)}
+li{margin:4px 0;max-width:80ch}
+"""
+
+SCRIPT = """
+const show = () => {
+  const plan = document.querySelector('input[name=plan]:checked')?.value ?? document.querySelector('.plan')?.id.slice(5);
+  for (const e of document.querySelectorAll('.plan')) e.style.display = e.id === 'plan-' + plan ? '' : 'none';
+  for (const e of document.querySelectorAll('.about')) e.hidden = e.id !== 'about-' + plan;
+};
+document.addEventListener('change', show);
+show();
+"""
+
+
+def bullets(texts):
+    return "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in texts) + "</ul>"
+
+
+def compare(plans, subsoiling):
+    fields = [("Checks", lambda p: "all passed" if p["ok"] else "draft: " + "; ".join(p["problems"])),
+              ("Rows", lambda p: f"{p['rows']}"),
+              ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
+              ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
+              ("Row spacing", lambda p: f"{p['spacing_m']:g} m"),
+              ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
+              ("Tightest curve",
+               lambda p: f"{p['min_radius_m']:.1f} m radius" if math.isfinite(p["min_radius_m"]) else "straight"),
+              ("Leads water to a valley",
+               lambda p: f"{p['to_valley_m']:,.0f} m ({p['to_valley_m'] / p['length_m']:.0%})"),
+              ("Too steep along the row", lambda p: f"{p['steep_m']:,.0f} m")]
+    if subsoiling:
+        fields = [f for f in fields if f[0] != "Trees"]
+    head = "".join(f"<th scope='col'>{escape(p['title'])}</th>" for p in plans)
+    body = "".join(f"<tr><th scope='row'>{n}</th>" + "".join(f"<td>{escape(f(p))}</td>" for p in plans) + "</tr>"
+                   for n, f in fields)
+    files = "".join("<td>" + "<br>".join(f'<a href="{escape(f)}">{escape(f)}</a>' for f in p["files"]) + "</td>"
+                    for p in plans)
+    return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
+            f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>")
+
+
+def page(s, svg, width, height):
+    plans, kind = s["plans"], "sketch" if s["sketch"] else "plan"
+    subsoiling, terrain = s["answers"]["use"] == "subsoiling", s["terrain"]
+    first = next((p for p in plans if p["id"] == s["recommended"]), plans[0] if plans else None)
+    if s["sketch"]:
+        lead = (f"This is a sketch, not a plan. The free terrain data here are too coarse "
+                f"({terrain['native_cell_m']:g} m cells) to place rows. It shows where the valleys, the ridges and "
+                "the possible keypoints are, so you know where a survey pays off.")
+    elif s["recommended"]:
+        lead = f"Recommended: <strong>{escape(first['title'])}</strong>. {escape(s['recommendation'])}"
+    else:
+        lead = escape(s["recommendation"])
+    tabs = "".join(f'<label><input type="radio" name="plan" value="{p["family"]}"{" checked" if p is first else ""}>'
+                   f'<span>{escape(p["title"])}</span></label>' for p in plans)
+    if len(plans) > 1:
+        tabs = f'<fieldset class="tabs" aria-label="Plan to show">{tabs}</fieldset>'
+    legend = [("boundary", "your land"), ("valley", "valley floor"), ("ridge", "ridge")]
+    if plans:
+        legend += [("keyline", "keyline or guideline"), ("row", "ripped line" if subsoiling else "tree row"),
+                   ("flag", "leads water to a valley")]
+    if any(p["passes_m"] for p in plans):
+        legend.append(("pass", "plough pass between rows"))
+    legend = "".join(f'<li><svg viewBox="0 0 24 8" aria-hidden="true"><path class="{c}" d="M0 4H24"/></svg>{n}</li>'
+                     for c, n in legend)
+    about = "".join(f'<p class="about" id="about-{p["family"]}">{escape(p["about"])}</p>' for p in plans)
+    kept = "<h2>Kept clear</h2>" + bullets(s["avoided"]) if s["avoided"] else ""
+    care = bullets([
+        "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
+        "Walk the keypoints after heavy rain. Water slows down there, and the soil is deeper and wetter.",
+        "Ask about buried pipes and cables, and about permits, before you rip or dig.",
+        "The method is experimental. Try one group of rows first and watch where the water goes."])
+    data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
+                     f"Licence: {terrain['licence']}.", terrain.get("attribution") or ""])
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(s['name'])} – keyline {kind}</title>
+<style>{STYLE}</style>
+</head>
+<body><main>
+<h1>{escape(s['name'])}</h1>
+<p class="lead">{lead}</p>
+{tabs if len(plans) > 1 else ''}
+<svg class="map" viewBox="0 0 {width:.1f} {height:.1f}" role="img" aria-label="Map of the {kind}, north is up">{svg}</svg>
+<ul class="legend">{legend}</ul>
+<p class="meta">North is up. {s['area_ha']:.1f} ha.</p>
+{about}
+{compare(plans, subsoiling) if plans else ''}
+<h2>Why it looks like this</h2>
+{bullets(s['reasons'])}
+{kept}
+<h2>Before you mark anything out</h2>
+{care}
+<h2>Terrain data</h2>
+<p>{escape(data)}</p>
+</main>
+<script>{SCRIPT}</script>
+</body></html>
+"""

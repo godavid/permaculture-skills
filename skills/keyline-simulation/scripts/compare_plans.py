@@ -1,0 +1,130 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "numpy==2.5.5", "scipy==1.18.1", "rasterio==1.5.2", "pyogrio==0.13.0",
+#   "shapely==2.2.0", "geopandas==1.2.0", "pandas==3.1.2", "pyproj==3.8.0", "affine==3.0.1",
+# ]
+# ///
+"""Let one storm fall on the finished plans of a keyline-design run and compare them.
+
+    uv run --script compare_plans.py keyline-plan --soil loam --rain 40 --minutes 60 --out rain
+
+The folder is the output of make_plan. Every plan is compared with the same land without any
+ripping, on moist and on wet soil. Soil values are averages per texture class from Rawls,
+Brakensiek and Miller (1983), Table 2; a field differs from them by a factor of several.
+Writes rain.md, task.json and the simulator's own results.
+"""
+import argparse
+from contextlib import redirect_stdout
+import io
+import json
+import math
+import os
+from pathlib import Path
+import sys
+
+import pyogrio
+import rasterio
+
+import simulate
+
+# Conductivity in cm/h, suction head in cm, effective porosity (Rawls et al. 1983, Table 2).
+SOILS = {
+    "sand": (11.78, 4.95, 0.417), "loamy-sand": (2.99, 6.13, 0.401), "sandy-loam": (1.09, 11.01, 0.412),
+    "loam": (0.34, 8.89, 0.434), "silt-loam": (0.65, 16.68, 0.486), "sandy-clay-loam": (0.15, 21.85, 0.330),
+    "clay-loam": (0.10, 20.88, 0.309), "silty-clay-loam": (0.10, 27.30, 0.432), "sandy-clay": (0.06, 23.90, 0.321),
+    "silty-clay": (0.05, 29.22, 0.423), "clay": (0.03, 31.63, 0.385)}
+EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still take water
+MAX_CELLS = 60_000
+
+
+def task(folder, soil, rain_mm, minutes):
+    """The simulator's task for one design folder. Paths are relative to that folder."""
+    plan = json.loads((folder / "result" / "plan.json").read_text(encoding="utf-8"))
+    if plan["sketch"] or not plan["plans"]:
+        raise ValueError("The folder holds only a sketch. Rain can only be compared on finished plans.")
+    k, suction, porosity = SOILS[soil]
+    with rasterio.open(folder / "raster" / "work-dem.tif") as dem:
+        cell = dem.res[0]
+    merging = max(1, math.ceil(math.sqrt(plan["area_ha"] * 1e4 / cell ** 2 / MAX_CELLS)))
+    terrain = {"dem": "raster/work-dem.tif", "boundary": "data/boundary.gpkg|boundary",
+               "window_m": max(10.0, 2 * cell * merging), "merging": merging}
+    avoid = folder / "data" / "avoid.gpkg"
+    if avoid.exists():
+        terrain["exclude"] = [f"data/avoid.gpkg|{name}" for name, _ in pyogrio.list_layers(avoid)]
+    states = {name: {
+        "k_mm_h": k * 10, "suction_mm": round(suction * 10 * porosity * share, 2), "outer_fraction": 0,
+        "dt_s": 5, "after_rain_s": 3600, "microrelief_mm": 2, "manning": 0.24, "width_m": 0.4,
+        "cross_section_m2": 0.01, "multiplier": 2, "conducts": True, "strip_n": 0.12} for name, share in EMPTY_PORES.items()}
+    third = minutes * 20
+    rains = {"storm": {"role": "search", "starts": "2000-01-01T00:00:00Z", "source": "design storm, invented",
+                       "rain": [[third, rain_mm / 6], [third, rain_mm * 2 / 3], [third, rain_mm / 6]]}}
+    plans = [{"id": "untreated", "subsoiling": "none"}]
+    for p in plan["plans"]:
+        files = f"plans/{p['id']}"
+        item = {"id": p["id"], "subsoiling": "tree_row", "rows": f"{files}/pattern.gpkg|rows",
+                "tree_spacing_m": p["tree_spacing_m"]}
+        if p["passes_m"]:
+            item |= {"subsoiling": "everything", "passes": f"{files}/passes.gpkg|passes"}
+        plans.append(item)
+    titles = {p["id"]: p["title"] + ("" if p["ok"] else " (draft)") for p in plan["plans"]}
+    return {"version": 1, "terrain": terrain, "states": states, "rains": rains, "plans": plans,
+            "limits": {"min_mm": 0.0001, "min_cv": 0.000001, "worsening_pct": 1, "earth_m3": 0}}, titles
+
+
+def table(outcome, titles, soil, rain_mm, minutes):
+    area = outcome["area_m2"]
+    base = next(p for p in outcome["plans"] if p["id"] == "untreated")
+    lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
+             "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
+    for state in EMPTY_PORES:
+        case = f"{state}.storm"
+        lines += [f"## {state.capitalize()} soil at the start", "",
+                  "| Plan | Soaked in | Extra against no ripping | Left the land | Driest quarter | Unevenness | Highest outflow |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for p in outcome["plans"]:
+            c, b = p["cases"][case], base["cases"][case]
+            more = c["infiltration_m3"] - b["infiltration_m3"]
+            lines.append(f"| {titles.get(p['id'], 'No ripping')} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
+                         f"{'–' if p is base else f'{more:+.1f} m³'} | {c['outflow_m3']:.0f} m³ | "
+                         f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
+        lines.append("")
+    return "\n".join(lines + [
+        f"Computed on {outcome['cell_m']:g} m cells. **Soaked in** is the average over the whole land. **Driest quarter** is the average of the quarter of the land "
+        "that got the least. **Unevenness** is the relative scatter between squares: lower is more even.", "",
+        "Assumed, not measured: soil values are averages for the texture class; a ripped strip is 0.4 m wide, takes in "
+        "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water.", "",
+        "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder", type=Path, help="output folder of make_plan")
+    ap.add_argument("--soil", required=True, choices=SOILS, help="texture class of the topsoil")
+    ap.add_argument("--rain", type=float, default=40, help="depth of the storm in mm (default 40)")
+    ap.add_argument("--minutes", type=float, default=60, help="length of the storm (default 60)")
+    ap.add_argument("--maps", action="store_true", help="also write GeoTIFF maps per plan")
+    ap.add_argument("--out", type=Path, required=True, help="new folder for the results")
+    a = ap.parse_args(argv)
+    out = a.out.resolve()
+    try:
+        if not 1 <= a.rain <= 500 or not 5 <= a.minutes <= 2880:
+            raise ValueError("Rain must be 1 to 500 mm and the storm 5 to 2880 minutes.")
+        if not (a.folder / "result" / "plan.json").is_file():
+            raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
+        k, titles = task(a.folder, a.soil, a.rain, a.minutes)
+        os.chdir(a.folder)    # the task's paths are relative to the design folder
+        with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
+            simulate.run_it(k, out, maps=a.maps)
+        outcome = json.loads((out / "outcome.json").read_text(encoding="utf-8"))
+        text = table(outcome, titles, a.soil, a.rain, a.minutes)
+        (out / "rain.md").write_text(text, encoding="utf-8")
+    except (OSError, ValueError, RuntimeError, ArithmeticError, KeyError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    print("\n" + text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

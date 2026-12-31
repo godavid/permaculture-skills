@@ -1,0 +1,57 @@
+---
+name: keyline-simulation
+description: Lets a rain storm fall on finished keyline plans on a computer model and compares how much water soaks in, how evenly, and how much runs off. Use it only when the user asks for a rain test, a runoff comparison, "which plan holds more water", or the effect of ripped lines, plough passes or small earthworks on infiltration. Needs a plan from keyline-design, or your own terrain and row files.
+license: MIT
+---
+
+# Keyline simulation
+
+Compares plans under the same rain, soil and terrain. It does not forecast the water on a real field.
+
+Run it only when the user asks. Talk to the user in their own language and in plain words.
+
+## Compare the plans of a keyline-design run
+
+Ask two things; offer the default.
+
+1. **What soil is it?** Sand, loam, clay or in between. If they do not know, let them wet a handful and roll it: it
+   falls apart = `sandy-loam`, rolls to a short ribbon = `loam`, rolls to a long smooth ribbon = `clay-loam`.
+2. **Which storm?** Depth in millimetres and length in minutes. The default is 40 mm in 60 minutes. A heavy storm that
+   they remember, from a local rain gauge or weather service, is better.
+
+```bash
+bash <skill>/scripts/run.sh compare_plans keyline-plan --soil loam --rain 40 --minutes 60 --out rain
+```
+
+`keyline-plan` is the output folder of `make_plan`. It needs [`uv`](https://docs.astral.sh/uv/) and a C++17 compiler
+available as `c++`, on Linux or macOS. A few hectares take minutes, a large farm longer. `rain.md` holds the result.
+
+Tell the user:
+
+- how much more soaks in than without ripping, in mm and as a share, and whether the plans really differ;
+- what was assumed: average soil values, the ripped strip, no water from the land above, no water use by trees;
+- that a difference of a few percent between plans is not a reason to choose one.
+
+If the plans come out nearly equal, say so. Then choose by row length, work and turning, not by rain.
+
+## Your own trial
+
+For several soils, measured storms, run-on from above, plough passes, skipped stretches or earthworks, write a task file:
+[references/task-file.md](references/task-file.md). What the model computes, and what it cannot tell:
+[references/model.md](references/model.md).
+
+```bash
+bash <skill>/scripts/run.sh simulate task.json --target runs/first --maps
+```
+
+1. Always include the untreated land as the first plan.
+2. Set the limits and put at least one storm aside (`"role": "verification"`) before you see any result.
+3. Look for a better plan with the search storms only. Change one thing at a time and write down why.
+4. Repeat the final pair with a smaller time step and another cell size. If the order changes, there is no winner.
+5. Open the storms that you put aside once, at the end. If the gain does not hold there, it is not confirmed.
+
+## Hard rules
+
+1. Report losses as plainly as gains.
+2. Never call a modelled gain a proven one. Only measurements on the land can do that.
+3. Never use the model to size a dam, culvert, spillway or bank, or to judge flood or erosion safety.
