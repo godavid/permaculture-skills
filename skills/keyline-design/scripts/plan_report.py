@@ -57,18 +57,24 @@ def exports(project, summary, plan, folder):
     """KML and GPX in longitude/latitude for phones and GPS, GeoPackage in the site's own projection."""
     source = project.folder / "plans" / plan["id"]
     rows = project.layer(f"plans/{plan['id']}/pattern.gpkg", "rows").sort_values("id")
-    name = plan["family"]
-    label = f"{summary['name']} – {plan['title']}"
-    lines = [(f"Row {r.id}", [(f"{x:.7f}", f"{y:.7f}") for x, y in shapely.get_coordinates(r.geometry)])
-             for r in rows.to_crs(4326).itertuples()]
+    draft = "" if plan["ok"] else "DRAFT "
+    name = plan["family"] if plan["ok"] else f"draft-{plan['family']}"
+    label = f"{draft}{summary['name']} – {plan['title']}"
+    red = project.layer(f"plans/{plan['id']}/no-rip.gpkg", "do_not_rip")
+    lines = [(title, css, [(f"{x:.7f}", f"{y:.7f}") for x, y in shapely.get_coordinates(r.geometry)])
+             for frame, title_of, css in ((rows, "{}Row {}", "row"), (red, "{}DO NOT RIP {}", "red"))
+             for r in frame.to_crs(4326).itertuples() for title in [title_of.format(draft, r.id)]]
     marks = "".join(
-        f"<Placemark><name>{xml(n)}</name><LineString><tessellate>1</tessellate><coordinates>"
-        + " ".join(f"{x},{y}" for x, y in c) + "</coordinates></LineString></Placemark>" for n, c in lines)
+        f"<Placemark><name>{xml(n)}</name><styleUrl>#{css}</styleUrl><LineString><tessellate>1</tessellate><coordinates>"
+        + " ".join(f"{x},{y}" for x, y in c) + "</coordinates></LineString></Placemark>" for n, css, c in lines)
     (folder / f"{name}-rows.kml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
-        f"<name>{xml(label)}</name>{marks}</Document></kml>\n", encoding="utf-8")
+        f"<name>{xml(label)}</name>"
+        '<Style id="row"><LineStyle><color>ff3f7a1f</color><width>3</width></LineStyle></Style>'
+        '<Style id="red"><LineStyle><color>ff1b35d1</color><width>6</width></LineStyle></Style>'
+        f"{marks}</Document></kml>\n", encoding="utf-8")
     tracks = "".join(f"<trk><name>{xml(n)}</name><trkseg>"
-                     + "".join(f'<trkpt lat="{y}" lon="{x}"/>' for x, y in c) + "</trkseg></trk>" for n, c in lines)
+                     + "".join(f'<trkpt lat="{y}" lon="{x}"/>' for x, y in c) + "</trkseg></trk>" for n, _, c in lines)
     (folder / f"{name}-rows.gpx").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="keyline-design" '
         f'xmlns="http://www.topografix.com/GPX/1/1">{tracks}</gpx>\n', encoding="utf-8")
@@ -78,6 +84,8 @@ def exports(project, summary, plan, folder):
         if (source / original).exists():
             shutil.copyfile(source / original, folder / f"{name}-{copy}")
             files.append(f"{name}-{copy}")
+    if len(red):
+        red.to_file(folder / f"{name}-plan.gpkg", layer="do_not_rip", driver="GPKG")
     if summary["answers"]["use"] != "subsoiling":
         table = []
         for r in rows.itertuples():
@@ -121,14 +129,12 @@ def write(project, summary):
            layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
     for p in summary["plans"]:
         source = f"plans/{p['id']}"
-        flags = project.layer(f"{source}/metrics.gpkg", "water_flags")
-        if len(flags):
-            flags = flags[flags.reason == "toward_valley"]
+        flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
         p["files"] = exports(project, summary, p, folder)
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")
-                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags.geometry.values) + "</g>")
+                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags) + "</g>")
     if not summary["sketch"]:
         lines = project.layer("base/guidelines.gpkg", "start_lines")
         used = project.config["decisions"]["guideline_directions"]["value"]
@@ -143,7 +149,8 @@ def write(project, summary):
     r = max(width, height) / 130
     for q in points.itertuples():
         x, y = q.geometry.x - x0, y1 - q.geometry.y
-        svg.append(f'<circle class="key" cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"/><text x="{x + 1.6 * r:.1f}" '
+        side = ("end", -1.6 * r) if x > 0.75 * width else ("start", 1.6 * r)
+        svg.append(f'<circle class="key" cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"/><text text-anchor="{side[0]}" x="{x + side[1]:.1f}" '
                    f'y="{y - r:.1f}" font-size="{2.6 * r:.1f}">{escape(q.id)} · {q.z_m:.1f} m</text>')
     bar = nice(width / 4)
     svg.append(f'<path class="bar" d="M{2 * r:.1f} {height - 2 * r:.1f}h{bar}"/>'
@@ -205,8 +212,9 @@ def bullets(texts):
     return "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in texts) + "</ul>"
 
 
-def compare(plans, subsoiling):
-    fields = [("Checks", lambda p: "all passed" if p["ok"] else "draft: " + "; ".join(p["problems"])),
+def compare(plans, subsoiling, limit, limits_changed):
+    passed = "passed, with limits changed by the expert" if limits_changed else "all passed"
+    fields = [("Checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
               ("Rows", lambda p: f"{p['rows']}"),
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
@@ -214,9 +222,10 @@ def compare(plans, subsoiling):
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
                lambda p: f"{p['min_radius_m']:.1f} m radius" if math.isfinite(p["min_radius_m"]) else "straight"),
-              ("Leads water to a valley",
-               lambda p: f"{p['to_valley_m']:,.0f} m ({p['to_valley_m'] / p['length_m']:.0%})"),
-              ("Too steep along the row", lambda p: f"{p['steep_m']:,.0f} m")]
+              (f"Too steep to rip (over {limit:g}%)",
+               lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
+              ("Leads water to a valley (falls more than 0.3%)",
+               lambda p: f"{p['to_valley_m'] / p['measured_m']:.0%} of the length")]
     if subsoiling:
         fields = [f for f in fields if f[0] != "Trees"]
     head = "".join(f"<th scope='col'>{escape(p['title'])}</th>" for p in plans)
@@ -233,7 +242,7 @@ def page(s, svg, width, height):
     subsoiling, terrain = s["answers"]["use"] == "subsoiling", s["terrain"]
     first = next((p for p in plans if p["id"] == s["recommended"]), plans[0] if plans else None)
     if s["sketch"]:
-        lead = (f"This is a sketch, not a plan. The free terrain data here are too coarse "
+        lead = (f"This is a sketch, not a plan. The terrain data are too coarse "
                 f"({terrain['native_cell_m']:g} m cells) to place rows. It shows where the valleys, the ridges and "
                 "the possible keypoints are, so you know where a survey pays off.")
     elif s["recommended"]:
@@ -247,12 +256,13 @@ def page(s, svg, width, height):
     legend = [("boundary", "your land"), ("valley", "valley floor"), ("ridge", "ridge")]
     if plans:
         legend += [("keyline", "keyline or guideline"), ("row", "ripped line" if subsoiling else "tree row"),
-                   ("flag", "leads water to a valley")]
+                   ("flag", "too steep or leads water to a valley: do not rip")]
     if any(p["passes_m"] for p in plans):
         legend.append(("pass", "plough pass between rows"))
     legend = "".join(f'<li><svg viewBox="0 0 24 8" aria-hidden="true"><path class="{c}" d="M0 4H24"/></svg>{n}</li>'
                      for c, n in legend)
     about = "".join(f'<p class="about" id="about-{p["family"]}">{escape(p["about"])}</p>' for p in plans)
+    warned = "<h2>Check these</h2>" + bullets(s["warnings"]) if s["warnings"] else ""
     kept = "<h2>Kept clear</h2>" + bullets(s["avoided"]) if s["avoided"] else ""
     care = bullets([
         "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
@@ -277,7 +287,8 @@ def page(s, svg, width, height):
 <ul class="legend">{legend}</ul>
 <p class="meta">North is up. {s['area_ha']:.1f} ha.</p>
 {about}
-{compare(plans, subsoiling) if plans else ''}
+{compare(plans, subsoiling, s['slope_limit_pct'], s['limits_changed']) if plans else ''}
+{warned}
 <h2>Why it looks like this</h2>
 {bullets(s['reasons'])}
 {kept}

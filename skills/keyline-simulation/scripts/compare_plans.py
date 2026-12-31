@@ -66,6 +66,8 @@ def task(folder, soil, rain_mm, minutes):
                 "tree_spacing_m": p["tree_spacing_m"]}
         if p["passes_m"]:
             item |= {"subsoiling": "everything", "passes": f"{files}/passes.gpkg|passes"}
+        if (folder / files / "no-rip.gpkg").exists():    # the stretches that the plan says not to rip
+            item["skip"] = f"{files}/no-rip.gpkg|do_not_rip_area"
         plans.append(item)
     titles = {p["id"]: p["title"] + ("" if p["ok"] else " (draft)") for p in plan["plans"]}
     return {"version": 1, "terrain": terrain, "states": states, "rains": rains, "plans": plans,
@@ -80,20 +82,21 @@ def table(outcome, titles, soil, rain_mm, minutes):
     for state in EMPTY_PORES:
         case = f"{state}.storm"
         lines += [f"## {state.capitalize()} soil at the start", "",
-                  "| Plan | Soaked in | Extra against no ripping | Left the land | Driest quarter | Unevenness | Highest outflow |",
+                  "| Plan | Soaked in | More than without ripping | Left the land | Driest quarter | Unevenness | Highest outflow |",
                   "|---|---:|---:|---:|---:|---:|---:|"]
         for p in outcome["plans"]:
             c, b = p["cases"][case], base["cases"][case]
             more = c["infiltration_m3"] - b["infiltration_m3"]
             lines.append(f"| {titles.get(p['id'], 'No ripping')} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
-                         f"{'–' if p is base else f'{more:+.1f} m³'} | {c['outflow_m3']:.0f} m³ | "
+                         f"{'–' if p is base else f"{more:+.1f} m³ ({more / b['infiltration_m3']:+.1%})"} | {c['outflow_m3']:.0f} m³ | "
                          f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
         lines.append("")
     return "\n".join(lines + [
         f"Computed on {outcome['cell_m']:g} m cells. **Soaked in** is the average over the whole land. **Driest quarter** is the average of the quarter of the land "
         "that got the least. **Unevenness** is the relative scatter between squares: lower is more even.", "",
         "Assumed, not measured: soil values are averages for the texture class; a ripped strip is 0.4 m wide, takes in "
-        "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water.", "",
+        "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water. "
+        "The stretches that the plan marks as \"do not rip\" are left unripped.", "",
         "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
 
 

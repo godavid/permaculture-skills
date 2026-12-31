@@ -41,7 +41,9 @@ override every step.
 4. Draw the keylines, then bundles of parallel rows, turning strips and leftover wedges.
 5. Redraw with the machine rules: full working width beside every row, every curve drivable.
 6. Measure every row: slope, direction of flow, spacing, clearance, radius. Reject what fails.
-7. Rank the plans and write the result: a map page, GeoPackage, KML, GPX and a stake-out table.
+7. Measure the whole length of every row again, ends included, for slope and water direction, and
+   mark the risky stretches. A plan with more than a quarter of risky length is never recommended.
+8. Rank the plans and write the result: a map page, GeoPackage, KML, GPX and a stake-out table.
 
 The plan is a proposal. Levels are checked on site before anything is dug or planted.
 

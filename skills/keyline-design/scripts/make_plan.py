@@ -7,8 +7,8 @@ The site file holds the user's answers (references/site-file.md). Every professi
 the user did not make is made here by a stated rule, and the reason is written into the result.
 Any choice can be fixed under "expert" in the site file.
 
-Exit codes: 0 = at least one plan passed every geometry check, 2 = plans were drawn but none
-passed, 3 = sketch only (the terrain data are too coarse for rows), 1 = the input must be fixed.
+Exit codes: 0 = a plan is recommended, 2 = plans were drawn but none can be recommended, 3 = sketch
+only (the terrain data are too coarse for rows), 1 = the input must be fixed.
 """
 from __future__ import annotations
 
@@ -26,10 +26,14 @@ import tomllib
 import geopandas as gpd
 import numpy as np
 import pyogrio
+import pyproj
 import rasterio
 from rasterio.crs import CRS
+from rasterio.features import geometry_mask
 from rasterio.warp import Resampling, calculate_default_transform, reproject
+from scipy.ndimage import map_coordinates
 import shapely
+from shapely.ops import substring
 
 import fetch_terrain
 import plan_report
@@ -38,7 +42,9 @@ SCRIPTS = Path(__file__).absolute().parent
 DEFAULTS = SCRIPTS.parent / "config" / "keyline-defaults.toml"
 NOTE = "decisions.md"
 MIN_VALLEY_M = 150.0      # shorter valleys are served by a neighbour's keyline
-MAX_WATER_SHARE = 0.10    # share of row length sloping to a valley that a plan may have before a warning
+MAX_RISK = 0.10           # share of risky row length up to which long rows may be recommended
+TOO_RISKY = 0.25          # above this share no plan is recommended
+LEVEL_PCT = 0.3           # a ripped line flatter than this is treated as level (inference, not a sourced limit)
 MACHINES = {              # width and turning radius in metres when the user does not know them
     "silvopasture": (3.0, 6.0), "orchard": (2.5, 5.0), "alley": (6.0, 9.0), "subsoiling": (3.0, 6.0)}
 HAND = (1.0, 2.0)         # no machine: a person with a two-wheel tractor
@@ -69,7 +75,7 @@ def answers(site):
     if not site.get("boundary"):
         raise SiteError('The site file needs "boundary": a GeoJSON, KML or GeoPackage outline of the land.')
     use = site.get("use") or "silvopasture"
-    if use not in SPACING:
+    if not isinstance(use, str) or use not in SPACING:
         raise SiteError(f'"use" must be one of: {", ".join(SPACING)}.')
     why = [] if site.get("use") else ["Use was not given: planned as silvopasture (trees with grazing)."]
     machine = site.get("machine")
@@ -92,9 +98,9 @@ def answers(site):
         raise SiteError('"machine" must be {"width_m": …, "turning_radius_m": …} or "none".')
     spacing = number(site, "row_spacing_m", None, 1, 200)
     if spacing is None:
-        spacing = max(1, round(SPACING[use] / width)) * width + (0 if use == "subsoiling" else 1.0)
-        why.append(f"Row spacing was not given: {spacing:g} m, a whole number of {width:g} m machine passes"
-                   + ("." if use == "subsoiling" else " plus 1 m for the tree strip."))
+        gap = 0.5 if use == "subsoiling" else 1.0
+        spacing = max(1, round(SPACING[use] / width)) * width + gap
+        why.append(f"Row spacing was not given: {spacing:g} m, a whole number of {width:g} m machine passes plus {gap:g} m.")
     if spacing < width + 0.5:
         raise SiteError(f"Row spacing ({spacing:g} m) must be at least the machine width plus 0.5 m "
                         f"({width + 0.5:g} m).")
@@ -105,43 +111,80 @@ def answers(site):
             why.append(f"Tree spacing was not given: {trees:g} m. It depends on the species; "
                        "it changes the tree count, not the rows.")
     between = number(site, "rip_between_rows_m", None, 0.5, 100)
-    return dict(name=str(site.get("name") or "My land"), use=use, width=width, radius=radius,
+    name = "".join(c for c in str(site.get("name") or "My land") if c.isprintable()).strip()
+    return dict(name=name or "My land", use=use, width=width, radius=radius,
                 spacing=spacing, trees=trees, between=between), why
 
 
 # --- terrain, boundary and what to avoid ----------------------------------------------------
 
+def true_scale(crs, boundary):
+    """Map metres per real metre at the site. Web Mercator is 1.5 at 48 degrees, a survey grid about 1."""
+    point = boundary.centroid
+    factors = pyproj.Proj(pyproj.CRS.from_user_input(crs)).get_factors(point.x, point.y)
+    return factors.meridional_scale, factors.parallel_scale
+
+
 def own_terrain(source, boundary, out):
-    """Bring the user's own terrain model into data/dem.tif, in a metric projection."""
+    """Bring the user's own terrain model into data/dem.tif, in a metric projection that is true to scale."""
     with rasterio.open(source) as src:
         if src.crs is None:
             raise SiteError("The terrain file has no coordinate system. Export it again with one.")
-        if (src.units[0] or "").lower() in ("ft", "foot", "feet", "us survey foot", "us-ft"):
-            raise SiteError("The terrain heights are in feet. Convert them to metres first.")
+        if src.count != 1:
+            raise SiteError("The terrain file must have one band with heights, not an image.")
+        unit = (src.units[0] or "").strip().lower()
+        feet = "foot" in src.crs.to_wkt().lower() or "feet" in src.crs.to_wkt().lower()
+        if unit not in ("", "m", "metre", "meter", "metres", "meters") or (not unit and feet):
+            raise SiteError("The terrain heights are not clearly in metres (perhaps in feet). Convert them to metres and "
+                            "save the file with the unit \"m\".")
+        z = src.read(1).astype("float32")
+        bad = ~np.isfinite(z) | (np.abs(z) > 9000) | (src.read_masks(1) == 0)
+        # A gap that was saved as 0 without saying so: land does not jump to exactly 0.
+        zero = (z == 0) & ~bad
+        if zero.any() and (~bad & ~zero).any() and np.percentile(np.abs(z[~bad & ~zero]), 1) > 5:
+            bad |= zero
+        z[bad] = fetch_terrain.NODATA
         point = boundary.centroid
+        t = src.transform
         metric = src.crs.is_projected and src.crs.linear_units.lower() in ("metre", "meter")
-        crs = src.crs if metric else CRS.from_user_input(fetch_terrain.utm_crs(point.x, point.y))
-        area = fetch_terrain.project(boundary, crs)
-        if metric and src.transform.b == src.transform.d == 0 and abs(src.res[0] - src.res[1]) < 1e-6:
-            shutil.copyfile(source, out / "dem.tif")
-            cell = float(src.res[0])
+        true = metric and all(abs(f - 1) < 0.003 for f in true_scale(src.crs, boundary))
+        crs = src.crs if true else CRS.from_user_input(fetch_terrain.utm_crs(point.x, point.y))
+        if true and t.b == t.d == 0 and t.a > 0 > t.e and abs(t.a + t.e) < 1e-6:
+            cell, transform = float(t.a), t
         else:
-            transform, w, h = calculate_default_transform(src.crs, crs, src.width, src.height, *src.bounds)
-            cell = float(max(abs(transform.a), abs(transform.e)))
-            transform = rasterio.transform.from_origin(transform.c, transform.f, cell, cell)
-            data = np.full((h, w), fetch_terrain.NODATA, dtype="float32")
-            reproject(rasterio.band(src, 1), data, dst_transform=transform, dst_crs=crs,
-                      dst_nodata=fetch_terrain.NODATA, resampling=Resampling.bilinear)
-            with rasterio.open(out / "dem.tif", "w", driver="GTiff", count=1, width=w, height=h,
-                               dtype="float32", crs=crs, transform=transform, nodata=fetch_terrain.NODATA,
-                               compress="deflate", tiled=True) as dst:
-                dst.write(data, 1)
-                dst.set_band_unit(1, "m")
-        write_layer(out / "boundary.gpkg", "boundary", [area], crs)
+            corners = [(t.a * c + t.b * r + t.c, t.d * c + t.e * r + t.f) for c in (0, src.width) for r in (0, src.height)]
+            bounds = (min(x for x, _ in corners), min(y for _, y in corners),
+                      max(x for x, _ in corners), max(y for _, y in corners))
+            cell = None
+            if metric:
+                fx, fy = true_scale(src.crs, boundary)
+                cell = math.sqrt(abs(t.a * t.e - t.b * t.d) / (fx * fy))
+                cell = round(cell, 2) if cell >= 0.1 else cell
+            guess, _, _ = calculate_default_transform(src.crs, crs, src.width, src.height, *bounds, resolution=cell)
+            cell = cell or float(max(abs(guess.a), abs(guess.e)))
+            left, bottom, right, top = rasterio.warp.transform_bounds(src.crs, crs, *bounds)
+            transform = rasterio.transform.from_origin(left, top, cell, cell)
+            warped = np.full((math.ceil((top - bottom) / cell), math.ceil((right - left) / cell)), fetch_terrain.NODATA, "float32")
+            reproject(z, warped, src_transform=t, src_crs=src.crs, src_nodata=fetch_terrain.NODATA, dst_transform=transform,
+                      dst_crs=crs, dst_nodata=fetch_terrain.NODATA, resampling=Resampling.bilinear)
+            z = warped
+    area = fetch_terrain.project(boundary, crs)
+    inside = geometry_mask([area], z.shape, transform, invert=True)
+    covered = float((z[inside] != fetch_terrain.NODATA).sum() * cell ** 2 / area.area)
+    if covered < 0.05:
+        raise SiteError("The terrain file does not cover the land. Check both files and their coordinate systems.")
+    if covered < 0.995 and fetch_terrain.usable_for(cell) == "rows":
+        raise SiteError(f"The terrain file has no heights for {1 - covered:.1%} of the land. Rows cannot be measured there. "
+                        "Fill the gap with a better survey, or draw the outline without that part.")
+    with rasterio.open(out / "dem.tif", "w", driver="GTiff", count=1, width=z.shape[1], height=z.shape[0], dtype="float32",
+                       crs=crs, transform=transform, nodata=fetch_terrain.NODATA, compress="deflate", tiled=True) as dst:
+        dst.write(z, 1)
+        dst.set_band_unit(1, "m")
+    write_layer(out / "boundary.gpkg", "boundary", [area], crs)
     info = dict(source_id="own", name="Your own terrain model", native_cell_m=round(cell, 3), model="DTM",
                 licence="your own data", attribution="", survey_date=None,
                 usable_for=fetch_terrain.usable_for(cell),
-                notes=["Assumed to be bare earth, without trees and buildings."])
+                notes=["Assumed to be bare earth, without trees and buildings, with heights in metres."])
     (out / "terrain.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     return info
 
@@ -153,12 +196,13 @@ def write_layer(path, layer, geometries, crs):
 
 
 def avoid_layers(items, folder, out, crs, boundary):
-    """Everything to avoid becomes polygons with the requested margin."""
+    """Everything to avoid becomes polygons with the requested margin. Returns layers, told, not used."""
     if not isinstance(items, list):
         raise SiteError('"avoid" must be a list.')
-    result, names = [], []
+    layers, told, unused = [], [], []
     for i, item in enumerate(items, 1):
-        if not isinstance(item, dict) or not item.get("file") or set(item) - {"name", "file", "margin_m"}:
+        if (not isinstance(item, dict) or not isinstance(item.get("file"), str) or not item["file"]
+                or set(item) - {"name", "file", "margin_m"}):
             raise SiteError('Each "avoid" item needs "file", and may have "name" and "margin_m".')
         path = folder / item["file"]
         name = str(item.get("name") or path.stem)
@@ -168,21 +212,34 @@ def avoid_layers(items, folder, out, crs, boundary):
             for layer, _ in pyogrio.list_layers(path):
                 frame = pyogrio.read_dataframe(path, layer=layer, columns=[])
                 if isinstance(frame, gpd.GeoDataFrame) and len(frame):
-                    frame = frame.set_crs(4326) if frame.crs is None else frame
+                    if frame.crs is None:
+                        if np.abs(frame.total_bounds).max() > 180:
+                            raise SiteError(f"{path.name} has no coordinate system. Export it again with one.")
+                        frame = frame.set_crs(4326)
                     shapes.extend(shapely.force_2d(frame.to_crs(crs).geometry.dropna().values))
+        except SiteError:
+            raise
         except Exception as error:
             raise SiteError(f"Cannot read {path.name} ({type(error).__name__}).") from error
+        shapes = [p for g in shapes for p in shapely.get_parts(g) if not p.is_empty]
+        if not shapes:
+            raise SiteError(f'"{name}": {path.name} has nothing drawn in it.')
+        if not all(np.isfinite(p.bounds).all() for p in shapes) or shapely.union_all(shapes).distance(boundary) > 10_000:
+            raise SiteError(f'"{name}" lies more than 10 km from the land. Its coordinates may be swapped or wrong.')
+        rings = [p.geom_type == "LineString" and p.is_closed for p in shapes]
+        shapes = [shapely.Polygon(p) if ring else p for p, ring in zip(shapes, rings)]
         if margin == 0 and any(shapely.get_dimensions(shapes) < 2):
             raise SiteError(f'"{name}" has lines or points: give it "margin_m", the distance to keep on each side.')
         area = shapely.make_valid(shapely.union_all(shapely.buffer(shapes, margin)))
         area = shapely.union_all([p for p in shapely.get_parts(area) if p.geom_type.endswith("Polygon")])
         if area.is_empty or not area.intersects(boundary):
-            names.append(f"{name}: does not touch the land, left out.")
+            unused.append(f"{name} ({path.name}) does not touch the land, so it changed nothing. Is that right?")
             continue
         write_layer(out / "avoid.gpkg", f"avoid_{i}", [area], crs)
-        result.append(f"data/avoid.gpkg|avoid_{i}")
-        names.append(f"{name}: kept clear" + (f" with {margin:g} m on each side." if margin else "."))
-    return result, names
+        layers.append(f"data/avoid.gpkg|avoid_{i}")
+        told.append(f"{name}: kept clear" + (f" with {margin:g} m on each side" if margin else "")
+                    + (". Its closed line was read as an area, so the inside stays clear too." if any(rings) else "."))
+    return layers, told, unused
 
 
 # --- configuration --------------------------------------------------------------------------
@@ -210,7 +267,7 @@ class Project:
         self.fixed = set()    # settings that the expert fixed
 
     def set(self, key, value):
-        section, name = key.split(".", 1)
+        section, _, name = key.partition(".")
         if section == "project":
             self.config[section][name] = value
             return
@@ -315,8 +372,8 @@ def choose_keypoints(project, expert):
 def choose_directions(project, expert):
     length = expert.get("keyline_length", "valley_shape")
     project.decide("keyline_length", length, {
-        "valley_shape": "Each keyline ends where its own valley ends, so neighbouring valleys keep their own line.",
-        "shared": "Each keyline runs on across the neighbouring valleys at the same height."}.get(length))
+        "valley_shape": "The keyline on the map ends where its own valley ends.",
+        "shared": "The keyline on the map runs on across the neighbouring valleys at the same height."}.get(length))
     lines = project.layer("base/guidelines.gpkg", "start_lines")
     lines = lines[(lines.type_name != "keyline") | (lines.variant == length)]
     keys = lines[lines.type_name == "keyline"]
@@ -324,39 +381,44 @@ def choose_directions(project, expert):
     proposed = {r.id: r.proposed_direction for r in use.itertuples()}
     proposed.update(expert.get("guideline_directions", {}))
     project.decide("guideline_directions", proposed,
-                   "Rows are laid parallel to the lines " + ", ".join(sorted(proposed)) + ", uphill and downhill. "
-                   "Every row is then measured, so the direction of the water is checked, not assumed.")
+                   "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
+                   "another level line adds the most row length. Every row is then measured, so the direction of the "
+                   "water is checked, not assumed.")
 
 
 # --- the plans ------------------------------------------------------------------------------
 
+RUN_THROUGH = dict(bundle__water_rule_flag_only=True, bundle__separate_tree_row_and_rip=True)
+CUT_FOR_WATER = dict(bundle__water_rule_flag_only=False, bundle__separate_tree_row_and_rip=False)
 FAMILIES = {
-    "long": ("Long rows", "Rows run through and the plough works everywhere. Places where a ripped line leads "
-             "water towards a valley are marked on the map.", dict(bundle__water_rule_flag_only=True)),
-    "water": ("Water first", "Rows are cut wherever a ripped line would lead water towards a valley or run too "
-              "steeply. More, shorter rows and more turning.",
-              dict(bundle__water_rule_flag_only=False, bundle__separate_tree_row_and_rip=False)),
-    "wide": ("Wider alleys", "As long rows, with one more machine pass between them. Fewer trees, less work.", None),
+    "long": ("Long rows", "Rows run through, whatever the water does. The red stretches are too steep or lead water "
+             "towards a valley: do not rip there."),
+    "water": ("Water first", "Rows are cut where a ripped line would run too steeply or lead water into a valley. "
+              "More and shorter rows, more turning."),
+    "wide": ("Wider alleys", "The better of the other two layouts with one more machine pass between the rows. "
+             "Fewer trees, less work in the rows."),
 }
 FIT = ["--local", "--rim-offset-shift", "--new-turn-area"]
 TIGHT = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=2.0)
 SMOOTH = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=4.0, bundle__smoothing_sigma_m=10.0)
-STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smooth-fitted": (SMOOTH, FIT)}
+ROUND = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=8.0, bundle__smoothing_sigma_m=15.0)
+STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smooth-fitted": (SMOOTH, FIT),
+          "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
 
 
-def plan_settings(project, a, family, style, spacing):
+def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
-    changes = {**(FAMILIES[family][2] or FAMILIES["long"][2]), **STYLES[style][0],
+    changes = {**rule, **STYLES[style][0],
                # Rows of different bundles may close up to half a row spacing, never below the machine's width.
                "bundle__wedge_min_spacing_m": max(a["width"] + 0.5, spacing / 2)}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
 
-def draw(project, a, family, style):
+def draw(project, a, family, rule, style):
     name = family + (f"-{style}" if style else "")
     spacing = a["spacing"] + (a["width"] if family == "wide" else 0)
-    config = project.write(f"config/{name}.toml", **plan_settings(project, a, family, style, spacing))
+    config = project.write(f"config/{name}.toml", **plan_settings(project, a, rule, style, spacing))
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
     if spacing != a["spacing"]:    # the guidelines were checked with the project's own spacing
         command += ["--row-spacing", spacing]
@@ -365,18 +427,19 @@ def draw(project, a, family, style):
     try:
         project.run("draw_variant", *command, allowed=(0, 2), config=config, log=f"plan-{name}")
         s = json.loads((project.folder / f"plans/{name}/summary.json").read_text(encoding="utf-8"))
-    except (SiteError, OSError) as error:
-        return dict(id=name, family=family, ok=False, error=str(error))
+    except (SiteError, OSError):
+        log = (project.folder / "logs" / f"plan-{name}.txt").read_text(encoding="utf-8").strip().splitlines()
+        return dict(id=name, family=family, ok=False, error=log[-1] if log else "the drawing step gave no result")
     rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
-    flagged = (s.get("water_flag") or {}).get("length_m") or {}
+    water = water_check(project, f"plans/{name}")
     curves = min((c["min_radius_m"] for c in s["curve"]), default=math.inf)
-    return dict(id=name, family=family, style=style, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
+    return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"],
                 spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
                 median_m=float(rows.length.median()), min_radius_m=curves,
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
                 turning=s["coverage_share"]["headland_ratio"],
-                to_valley_m=flagged.get("toward_valley", 0.0), steep_m=flagged.get("above_p90", 0.0),
+                **water,
                 passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s))
 
 
@@ -397,16 +460,79 @@ def problems(s):
     return found
 
 
+def measure(project, lines):
+    """Slope and water direction along lines, in short pieces over their whole length.
+
+    The step 07 metrics leave out half a window at each end. Here the window shrinks there instead,
+    because the end of a row, near the edge, is often its steepest part.
+    """
+    value = {k: v["value"] for k, v in project.config["metrics"].items()}
+    half, step = value["window_m"] / 2, max(2.0, value["sampling_step_m"])
+    grids = []
+    for name in ("work-dem", "valley-distance"):
+        with rasterio.open(project.folder / "raster" / f"{name}.tif") as src:
+            grids.append((src.read(1, masked=True).astype(float).filled(np.nan), ~src.transform))
+
+    def read(grid, at):
+        (z, t), (x, y) = grid, shapely.get_coordinates(at).T
+        col, row = t.a * x + t.b * y + t.c, t.d * x + t.e * y + t.f
+        return map_coordinates(z, [row - 0.5, col - 0.5], order=1, mode="nearest")
+
+    rows = []
+    for line in lines:
+        cuts = np.linspace(0, line.length, max(1, round(line.length / step)) + 1)
+        middle = (cuts[:-1] + cuts[1:]) / 2
+        a, b = np.maximum(middle - half, 0), np.minimum(middle + half, line.length)
+        ends = [shapely.line_interpolate_point(line, x) for x in (a, b)]
+        rise = read(grids[0], ends[1]) - read(grids[0], ends[0])
+        away = read(grids[1], ends[1]) - read(grids[1], ends[0])
+        slope = np.abs(rise) / (b - a) * 100
+        inward = (rise * away > 0) & (np.abs(away) >= value["direction_min_dist_change_m"]) & (slope > value["deadband_percent"])
+        rows.extend(zip([substring(line, u, v) for u, v in zip(cuts[:-1], cuts[1:])], slope, inward))
+    pieces = gpd.GeoDataFrame({"slope_pct": [r[1] for r in rows], "to_valley": [bool(r[2]) for r in rows]},
+                              geometry=[r[0] for r in rows], crs=project.config["project"]["crs"])
+    pieces["steep"] = ~(pieces.slope_pct <= value["p90_max_pct"])    # an unknown slope counts as steep
+    pieces["to_valley"] &= pieces.slope_pct > LEVEL_PCT
+    pieces["risky"] = pieces.steep | pieces.to_valley
+    return pieces
+
+
+def water_check(project, folder):
+    """The same measure for every plan, also for those whose rows were cut for the water."""
+    lines = list(project.layer(f"{folder}/pattern.gpkg", "rows").geometry)
+    passes = project.layer(f"{folder}/passes.gpkg", "passes")
+    lines += list(shapely.get_parts(passes.geometry.values)) if len(passes) else []
+    pieces = measure(project, lines)
+    length = pieces.geometry.length
+    red = shapely.line_merge(shapely.union_all(pieces.geometry.values[pieces.risky]))
+    red = [g for g in shapely.get_parts(red) if g.geom_type == "LineString" and g.length > 0]
+    file = project.folder / folder / "no-rip.gpkg"
+    if red:
+        frame = gpd.GeoDataFrame({"id": [str(i) for i in range(1, len(red) + 1)]}, geometry=red, crs=pieces.crs)
+        frame.to_file(file, layer="do_not_rip", driver="GPKG")
+        areas = shapely.get_parts(shapely.union_all(shapely.buffer(red, 0.5)))
+        gpd.GeoDataFrame({"id": [str(i) for i in range(1, len(areas) + 1)]}, geometry=list(areas), crs=pieces.crs).to_file(
+            file, layer="do_not_rip_area", driver="GPKG")
+    return dict(measured_m=float(length.sum()), steep_m=float(length[pieces.steep].sum()),
+                to_valley_m=float(length[pieces.to_valley].sum()), risk_share=float(length[pieces.risky].sum() / length.sum()))
+
+
 def draw_all(project, a, workers):
     """Two styles for every family first; the smoother ones only where none passed."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
-    with ThreadPoolExecutor(workers) as pool:
-        for styles in (("", "fitted"), ("smooth", "smooth-fitted")):
-            open_families = [f for f in FAMILIES if not any(r["ok"] for r in results if r["family"] == f)]
-            jobs = [pool.submit(draw, project, a, f, s) for f in open_families for s in styles]
+
+    def family_round(rules):
+        for styles in (("", "fitted"), ("smooth", "smooth-fitted"), ("round", "round-fitted")):
+            missing = [f for f in rules if not any(r["ok"] for r in results if r["family"] == f)]
+            jobs = [pool.submit(draw, project, a, f, rules[f], s) for f in missing for s in styles]
             results.extend(j.result() for j in jobs)
+
+    with ThreadPoolExecutor(workers) as pool:
+        family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
+        leader = recommend(best(results))[0]
+        family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), CUT_FOR_WATER)})
     return results
 
 
@@ -421,27 +547,49 @@ def best(results):
 
 
 def recommend(plans):
-    """Long rows, unless cutting them for the water costs little length."""
+    """Long rows only where the water allows them; otherwise the rows that were cut for the water."""
     passing = {p["family"]: p for p in plans if p["ok"]}
     if not passing:
         return None, "No plan passed every check. Treat all of them as drafts and look at the listed problems."
     long, water = passing.get("long"), passing.get("water")
-    if long:
-        share = long["to_valley_m"] / long["length_m"]
-        kept = water["length_m"] / long["length_m"] if water else 0
-        if share and (kept >= 0.95 or (share > MAX_WATER_SHARE and kept >= 0.75)):
-            return water["id"], (f"With long rows, {share:.0%} of the row length would lead water towards a valley. "
-                                 f"The plan that cuts them there has {water['length_m']:,.0f} m of rows, "
-                                 f"against {long['length_m']:,.0f} m.")
-        if not share:
-            return long["id"], "Its rows are the simplest to work, and none of them leads water towards a valley."
-        return long["id"], (f"Its rows are the simplest to work. {share:.0%} of their length leads water towards a valley: "
-                            "lift the plough on the marked stretches.")
-    p = max(passing.values(), key=lambda x: x["length_m"])
-    return p["id"], "It has the most row length among the plans that passed every check."
+    pick = min(passing.values(), key=lambda p: p["risk_share"])
+    text = "It has the smallest share of risky row length among the plans that passed every check."
+    if long and long["risk_share"] <= MAX_RISK and not (
+            water and water["risk_share"] < long["risk_share"] and water["length_m"] >= 0.95 * long["length_m"]):
+        pick, text = long, "Its rows are the simplest to work, and the water allows them."
+    elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
+        pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
+                             f"of which {long['risk_share']:.0%} would be too steep or lead water towards a valley."
+                             if long else "Its rows were cut where a ripped line would misdirect the water.")
+    if pick["risk_share"] > TOO_RISKY:
+        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
+                      "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
+    if pick["risk_share"] >= 0.005:
+        text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
+                 "It is marked red on the map: do not rip there.")
+    return pick["id"], text
 
 
 # --- the whole run --------------------------------------------------------------------------
+
+def expert_choices(expert):
+    expert = expert or {}
+    known = {"valley_threshold_m2", "keypoints", "keyline_length", "guideline_directions", "settings"}
+    if not isinstance(expert, dict) or set(expert) - known:
+        raise SiteError('"expert" may only have: ' + ", ".join(sorted(known)) + ".")
+    kinds = dict(valley_threshold_m2=(int, float), keypoints=list, keyline_length=str, guideline_directions=dict, settings=dict)
+    for key, value in expert.items():
+        if not isinstance(value, kinds[key]):
+            raise SiteError(f'"expert.{key}" has the wrong form. See references/site-file.md.')
+    own = {"pattern.row_spacing_m": "row_spacing_m", "equipment.max_width_m": "machine.width_m",
+           "equipment.min_turning_radius_m": "machine.turning_radius_m"}
+    for key in expert.get("settings", {}):
+        if key in own:
+            raise SiteError(f'Set {key} with "{own[key]}" in the site file, not under "expert".')
+        if key.startswith("project."):
+            raise SiteError(f"{key} cannot be changed here.")
+    return expert
+
 
 def make(site_file, out, workers, terrain_source="auto"):
     try:
@@ -449,7 +597,7 @@ def make(site_file, out, workers, terrain_source="auto"):
     except (OSError, ValueError) as error:
         raise SiteError(f"Cannot read the site file: {error}") from error
     a, why = answers(site)
-    expert = site.get("expert") or {}
+    expert = expert_choices(site.get("expert"))
     folder = Path(site_file).resolve().parent
     out = Path(out).resolve()
     if out.exists() and any(out.iterdir()):
@@ -471,7 +619,7 @@ def make(site_file, out, workers, terrain_source="auto"):
     with rasterio.open(data / "dem.tif") as dem:
         crs, cell = dem.crs.to_string(), dem.res[0]
     land = shapely.union_all(pyogrio.read_dataframe(data / "boundary.gpkg", layer="boundary").geometry.values)
-    layers, avoided = avoid_layers(site.get("avoid") or [], folder, data, crs, land)
+    layers, avoided, unused = avoid_layers(site.get("avoid") or [], folder, data, crs, land)
 
     project = Project(out)
     project.reasons.extend(why)
@@ -496,8 +644,11 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "keypoint.contour_intervals_m": [2.0, 5.0, 10.0]}.items():
             project.set(key, value)
     for key, value in (expert.get("settings") or {}).items():
+        section, _, name = key.partition(".")
+        old = project.config.get(section, {}).get(name, {}).get("value")
         project.set(key, value)
         project.fixed.add(key)
+        project.reasons.append(f"Set by the expert: {key} = {value} (default {old}).")
     project.decide("dem_accepted", "accepted for a concept plan; levels are checked on site before digging")
     choose_threshold(project, expert)
     project.decide("secondary_valley_exclusion", [])
@@ -506,6 +657,16 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.write()
     project.run("prepare_terrain", allowed=(0, 2) if sketch else (0,))
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
+    prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
+    # The step's own warnings about the strip outside the land say one thing; say it once and plainly.
+    warnings = [*unused, *(w for w in prepared["warning"] if "outer strip" not in w and "outside" not in w)]
+    beyond, wanted = prepared["dem"]["real_buffer_m"], project.config["dem"]["buffer_m"]["value"]
+    if beyond < wanted:
+        warnings.append(f"The terrain data end {beyond:.0f} m beyond the land. Water that comes from further up is not seen "
+                        "here. Walk the upper edge in heavy rain.")
+    if prepared["coverage_share"] < 0.995:
+        warnings.insert(0, f"The terrain data cover only {prepared['coverage_share']:.0%} of the land. White areas on the map are "
+                           "unknown, not flat.")
     print("3/5 keypoints", flush=True)
     project.run("find_keypoints", allowed=(0, 3))
     plans, choice, text = [], None, ""
@@ -527,10 +688,15 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
-            stakes(project, a, plan)
+            if plan["ok"]:    # a draft is not for marking out
+                stakes(project, a, plan)
+            if "stakes_error" in plan:
+                warnings.append(f"No stake-out table for {plan['title']}: {plan['stakes_error'].splitlines()[-1]}")
     print("5/5 map and files", flush=True)
     summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
-                   avoided=avoided, reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
+                   avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
+                   limits_changed=any(k.startswith("metrics.") for k in project.fixed),
+                   reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
     (out / NOTE).write_text("# Choices and reasons\n\n" + "\n".join(f"- {r}" for r in project.reasons) + "\n",
                             encoding="utf-8")
     plan_report.write(project, summary)
@@ -541,7 +707,7 @@ def stakes(project, a, plan):
     """Stake-out table of one plan; the plan stays valid without it."""
     config = project.write(f"config/{plan['id']}-stakes.toml", project__output_dir=f"plans/{plan['id']}",
                            pattern__row_spacing_m=plan["spacing_m"],
-                           **plan_settings(project, a, plan["family"], plan["style"], plan["spacing_m"]))
+                           **plan_settings(project, a, plan["rule"], plan["style"], plan["spacing_m"]))
     try:
         # stake_out only trusts terrain that was prepared for this very output folder.
         project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
@@ -560,7 +726,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         s = make(a.site, a.out, max(1, a.workers), a.terrain_source)
-    except (SiteError, fetch_terrain.TerrainError) as error:
+    except (SiteError, fetch_terrain.TerrainError, rasterio.errors.RasterioIOError) as error:
         print(f"Error: {error}\n{getattr(error, 'next_step', '')}".rstrip(), file=sys.stderr)
         return 1
     print(f"\n{s['name']}: {s['area_ha']:.1f} ha, terrain {s['terrain']['native_cell_m']:g} m "
@@ -570,10 +736,13 @@ def main(argv=None):
               + fetch_terrain.NEXT_STEP)
     for p in s["plans"]:
         star = "recommended" if p["id"] == s["recommended"] else ""
-        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {p['trees']:6d} trees  "
+        trees = "" if s["answers"]["use"] == "subsoiling" else f"{p['trees']:6d} trees "
+        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {trees} {p['risk_share']:4.0%} risky  "
               f"{'passed' if p['ok'] else 'DRAFT: ' + '; '.join(p['problems'])} {star}")
     if s["plans"]:
         print(s["recommendation"])
+    for warning in s["warnings"]:
+        print(f"Warning: {warning}")
     print(f"Map: {Path(a.out).resolve() / 'result' / 'map.html'}")
     return 3 if s["sketch"] else 0 if s["recommended"] else 2
 

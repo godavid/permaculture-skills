@@ -37,7 +37,7 @@
   "valley_threshold_m2": 3000,
   "keypoints": ["V1-A1", "V5-A2"],
   "keyline_length": "shared",
-  "guideline_directions": { "KV5": "up" },
+  "guideline_directions": { "KV5-C": "up" },
   "settings": { "bundle.smoothing_sigma_m": 8, "metrics.p90_max_pct": 1.5 }
 }
 ```
@@ -46,9 +46,10 @@
 |---|---|---|
 | `valley_threshold_m2` | one of `landform.valley_threshold_candidates_m2` | the middle candidate |
 | `keypoints` | candidate ids, at most one per valley | per valley of 150 m or more, the first place below the valley head that clearly flattens, on workable ground and not at the valley mouth |
-| `keyline_length` | `valley_shape` (ends with its own valley) or `shared` (runs on across neighbours) | `valley_shape` |
-| `guideline_directions` | `up`, `down` or `both` for each line | the direction the script predicts |
+| `keyline_length` | How far the keyline on the map and in the stake-out runs: `valley_shape` (ends with its own valley) or `shared` (runs on across neighbours; its lines are then called `KV1-C`). It does not move the rows | `valley_shape` |
+| `guideline_directions` | `up`, `down` or `both` for each line; recorded with the keyline, it does not move the rows | the direction the script predicts |
 | `settings` | any key of `config/keyline-defaults.toml` as `section.key` | the default |
 
-Run once without `expert`, look at the ids on the map and in `base/keypoint.gpkg`, then fix what you want to change
-and run into a new folder.
+Run once without `expert`, look at the candidates in `base/keypoint.gpkg` and the line ids in `base/guidelines.gpkg`, then
+fix what you want to change and run into a new folder. To move rows, change the keypoints, the valley threshold or the
+`bundle.*` settings. Row spacing and machine size belong to the fields above, not to `settings`.

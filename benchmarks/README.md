@@ -12,7 +12,7 @@ bash benchmarks/run.sh --no-rain    # drawing only
 |---|---|
 | Passed | yes |
 | Row length, longest row | longer |
-| To valley: share of row length that leads water towards a valley | lower |
+| Risky: share of row length that is too steep or leads water towards a valley | lower |
 | Soaked in: extra infiltration against the same land without ripping | higher |
 | Unevenness: change against no ripping | lower |
 

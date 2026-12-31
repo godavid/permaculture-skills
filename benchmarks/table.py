@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-print("| Terrain | Plan | Passed | Rows | Row length | Longest | To valley | Soaked in | Unevenness |")
+print("| Terrain | Plan | Passed | Rows | Row length | Longest | Risky | Soaked in | Unevenness |")
 print("|---|---|---|---:|---:|---:|---:|---:|---:|")
 missing = 0
 for site in sorted(p for p in Path(sys.argv[1]).iterdir() if p.is_dir()):
@@ -23,5 +23,5 @@ for site in sorted(p for p in Path(sys.argv[1]).iterdir() if p.is_dir()):
             even = f"{sum(a['cv'] - b['cv'] for a, b in pairs) / len(pairs):+.4f}"
         star = " ★" if p["id"] == plan["recommended"] else ""
         print(f"| {plan['name']} | {p['title']}{star} | {'yes' if p['ok'] else 'no'} | {p['rows']} | {p['length_m']:.0f} m | "
-              f"{p['longest_m']:.0f} m | {p['to_valley_m'] / p['length_m']:.1%} | {water} | {even} |")
+              f"{p['longest_m']:.0f} m | {p['risk_share']:.1%} | {water} | {even} |")
 sys.exit(missing)

@@ -42,8 +42,8 @@ It needs [`uv`](https://docs.astral.sh/uv/). The first run downloads the pinned 
 
 | Code | Meaning | What you do |
 |---|---|---|
-| 0 | At least one plan passed every geometry check | Go to step 3 |
-| 2 | Plans were drawn, none passed | Explain the listed problems. Offer wider row spacing, a tighter-turning machine, or less ground to avoid, and run again |
+| 0 | A plan is recommended | Go to step 3 |
+| 2 | Plans were drawn, none can be recommended: a check failed, or too much of the length is risky | Explain the listed problems. Offer wider row spacing, a tighter-turning machine, or less ground to avoid, and run again |
 | 3 | Sketch only: the free terrain data are too coarse for rows | Show the sketch. Explain what a survey must deliver: [references/terrain-sources.md](references/terrain-sources.md). Never draw rows by hand on it |
 | 1 | An input is wrong | Fix what the message names |
 
@@ -55,8 +55,10 @@ Where the script finds no fine terrain model, search for a national one first, a
 Open `result/map.html`, look at it yourself, then give the user:
 
 - the recommended plan and its reason, and how the others differ, in two or three sentences;
-- row length, tree count, row spacing, and where rows lead water towards a valley;
+- row length, tree count, row spacing, and the share of risky length (red on the map: too steep, or leading water
+  towards a valley), where the plough must stay lifted;
 - the assumptions you made for them (`decisions.md`), above all the machine width and what was kept clear;
+- every line under "Check these" on the map page;
 - the files: `*-rows.kml` for a phone, `*-rows.gpx` for a GPS, `*-plan.gpkg` for GIS, `*-stakes.csv` and
   `*-trees.csv` for marking out.
 
@@ -68,8 +70,8 @@ Do not promise more water, yield or drought resistance. What the evidence suppor
 
 ## For experts
 
-Every automatic choice can be fixed in `site.json` under `"expert"`: valley threshold, keypoints, how far a keyline
-runs, row directions, and any value of `config/keyline-defaults.toml`. The candidates are in
+Every automatic choice can be fixed in `site.json` under `"expert"`: valley threshold, keypoints, how far the drawn
+keyline runs, and any value of `config/keyline-defaults.toml`. The candidates are in
 `base/keypoint.gpkg` and `base/guidelines.gpkg`; each carries its measurements. Change, run into a new folder,
 compare. The single steps can also be run by hand: [references/steps.md](references/steps.md).
 

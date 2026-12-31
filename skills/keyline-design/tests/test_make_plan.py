@@ -68,7 +68,7 @@ def test_avoid_needs_a_margin_for_lines(tmp_path):
     out.mkdir()
     with pytest.raises(m.SiteError, match="margin_m"):
         m.avoid_layers([{"name": "road", "file": "road.gpkg"}], tmp_path, out, CRS, land)
-    layers, told = m.avoid_layers([{"name": "road", "file": "road.gpkg", "margin_m": 5}], tmp_path, out, CRS, land)
+    layers, told, _ = m.avoid_layers([{"name": "road", "file": "road.gpkg", "margin_m": 5}], tmp_path, out, CRS, land)
     path, layer = layers[0].split("|")
     area = gpd.read_file(tmp_path / path, layer=layer).geometry.iloc[0]
     assert area.area == pytest.approx(10 * 200, rel=0.05) and "5 m" in told[0]
@@ -80,19 +80,26 @@ def test_heights_in_feet_are_refused(tmp_path):
         m.own_terrain(tmp_path / "dem.tif", m.fetch_terrain.read_boundary(tmp_path / "land.geojson"), tmp_path)
 
 
-def plan(family, length, to_valley, ok=True):
-    return dict(id=family, family=family, ok=ok, length_m=length, to_valley_m=to_valley)
+def plan(family, length, risk, ok=True):
+    return dict(id=family, family=family, title=family, ok=ok, length_m=length, risk_share=risk)
 
 
 @pytest.mark.parametrize("plans, choice", [
     ([plan("long", 1000, 0), plan("water", 1100, 0)], "long"),
-    ([plan("long", 1000, 50), plan("water", 990, 0)], "water"),
-    ([plan("long", 1000, 50), plan("water", 800, 0)], "long"),
-    ([plan("long", 1000, 200), plan("water", 800, 0)], "water"),
-    ([plan("long", 1000, 0, ok=False), plan("water", 800, 0), plan("wide", 900, 0)], "wide"),
+    ([plan("long", 1000, 0.05), plan("water", 990, 0)], "water"),
+    ([plan("long", 1000, 0.05), plan("water", 800, 0)], "long"),
+    ([plan("long", 1000, 0.6), plan("water", 500, 0.02)], "water"),
+    ([plan("long", 1000, 0.6), plan("wide", 900, 0.2)], "wide"),
+    ([plan("long", 1000, 0.6), plan("water", 900, 0.3)], None),
+    ([plan("long", 1000, 0, ok=False), plan("water", 800, 0.2), plan("wide", 900, 0.01)], "wide"),
     ([plan("long", 1000, 0, ok=False)], None)])
 def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
+
+
+def test_risk_is_stated():
+    text = m.recommend([plan("long", 1000, 0.6), plan("water", 900, 0.12)])[1]
+    assert "60%" in text and "12%" in text and "do not rip" in text
 
 
 def test_whole_run(tmp_path):
@@ -108,8 +115,12 @@ def test_whole_run(tmp_path):
     assert len(rows) == chosen["rows"] and rows.within(land.buffer(0.01)).all()
     ns = {"k": "http://www.opengis.net/kml/2.2"}
     kml = ET.parse(out / "result" / f"{chosen['family']}-rows.kml")
-    lines = [shapely.LineString([tuple(map(float, p.split(","))) for p in c.text.split()])
-             for c in kml.iterfind(".//k:coordinates", ns)]
+    marks = {q.find("k:name", ns).text: shapely.LineString(
+        [tuple(map(float, c.split(","))) for c in q.find(".//k:coordinates", ns).text.split()])
+        for q in kml.iterfind(".//k:Placemark", ns)}
+    lines = [g for name, g in marks.items() if name.startswith("Row ")]
+    red = [g for name, g in marks.items() if name.startswith("DO NOT RIP ")]
+    assert bool(red) == (chosen["risk_share"] > 0)
     back = gpd.GeoSeries(lines, crs=4326).to_crs(CRS)
     assert back.length.sum() == pytest.approx(chosen["length_m"], rel=0.001)
     trees = (out / "result" / f"{chosen['family']}-trees.csv").read_text(encoding="utf-8").splitlines()
@@ -119,9 +130,126 @@ def test_whole_run(tmp_path):
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3
+    for p in s["plans"]:    # the shares come from the measured pieces, also where rows were cut
+        assert p["measured_m"] > 0.6 * p["length_m"] and 0 <= p["risk_share"] <= 1
     # A second run never overwrites the first.
     assert m.main([str(tmp_path / "site.json"), "--out", str(out)]) == 1
 
 
 def test_scale_bar():
     assert [plan_report.nice(x) for x in (9, 23, 61, 100)] == [5, 20, 50, 100]
+
+
+def test_closed_line_keeps_the_inside_clear_and_bad_files_stop(tmp_path):
+    land = shapely.box(E0, N0, E0 + 200, N0 + 200)
+    out = tmp_path / "data"
+    out.mkdir()
+
+    def file(name, geometries, crs=CRS):
+        gpd.GeoDataFrame(geometry=geometries, crs=crs).to_file(tmp_path / name, driver="GPKG")
+        return [{"name": name[:-5], "file": name, "margin_m": 4}]
+
+    pond = file("pond.gpkg", [shapely.LineString(shapely.Point(E0 + 100, N0 + 100).buffer(20).exterior.coords)])
+    layers, told, unused = m.avoid_layers(pond, tmp_path, out, CRS, land)
+    area = gpd.read_file(tmp_path / layers[0].split("|")[0], layer="avoid_1").geometry.iloc[0]
+    assert area.contains(shapely.Point(E0 + 100, N0 + 100)) and "inside" in told[0] and not unused
+    with pytest.raises(m.SiteError, match="nothing drawn"):
+        m.avoid_layers(file("empty.gpkg", []), tmp_path, out, CRS, land)
+    with pytest.raises(m.SiteError, match="10 km"):
+        m.avoid_layers(file("far.gpkg", [shapely.Point(E0 + 90000, N0)]), tmp_path, out, CRS, land)
+    _, told, unused = m.avoid_layers(file("near.gpkg", [shapely.Point(E0 + 400, N0)]), tmp_path, out, CRS, land)
+    assert not told and "does not touch" in unused[0]
+
+
+@pytest.mark.parametrize("expert, text", [
+    ({"valley_treshold_m2": 1000}, "may only have"), ({"settings": {"pattern.row_spacing_m": 12}}, "row_spacing_m"),
+    ({"settings": {"project.dem": "x"}}, "cannot"), ({"keypoints": "V1-A1"}, "wrong form")])
+def test_expert_fields_are_checked(expert, text):
+    with pytest.raises(m.SiteError, match=text):
+        m.expert_choices(expert)
+
+
+def rewrite(folder, change, **profile):
+    with rasterio.open(folder / "dem.tif") as src:
+        z, p = src.read(1), src.profile
+    z = change(z)
+    p.update(profile, height=z.shape[0], width=z.shape[1])
+    if p["nodata"] is None:
+        p.pop("nodata")
+    with rasterio.open(folder / "dem.tif", "w", **p) as dst:
+        dst.write(z, 1)
+
+
+def imported(tmp_path):
+    out = tmp_path / "data"
+    out.mkdir()
+    m.own_terrain(tmp_path / "dem.tif", m.fetch_terrain.read_boundary(tmp_path / "land.geojson"), out)
+    return rasterio.open(out / "dem.tif")
+
+
+@pytest.mark.parametrize("gap", [0, -9999, float("nan")])
+def test_an_undeclared_gap_becomes_missing_data(tmp_path, gap):
+    terrain(tmp_path)
+
+    def hole(z):
+        z[100:140, 100:140] = gap
+        return z
+    rewrite(tmp_path, hole, nodata=None)
+    with pytest.raises(m.SiteError, match="no heights for 4.0%"):
+        imported(tmp_path)
+
+
+def test_a_gap_beside_the_land_is_masked(tmp_path):
+    terrain(tmp_path)
+
+    def hole(z):
+        z[:20] = 0
+        return z
+    rewrite(tmp_path, hole, nodata=None)
+    with imported(tmp_path) as dem:
+        z = dem.read(1, masked=True)
+        assert z.mask[:20].all() and not z.mask[20:].any()
+
+
+def test_south_up_and_web_mercator_come_out_true_to_scale(tmp_path):
+    terrain(tmp_path)
+    with rasterio.open(tmp_path / "dem.tif") as src:
+        plain, t = src.read(1), src.transform
+    rewrite(tmp_path, lambda z: z[::-1], transform=rasterio.Affine(1, 0, t.c, 0, 1, t.f - plain.shape[0]))
+    with imported(tmp_path) as dem:
+        assert dem.res == (1.0, 1.0) and dem.transform.e < 0
+        x, y = E0 + 100.5, N0 + 150.5
+        assert next(dem.sample([(x, y)]))[0] == pytest.approx(plain[int(t.f - y), int(x - t.c)], abs=0.05)
+    bounds = rasterio.warp.transform_bounds(CRS, "EPSG:3857", E0 - 30, N0 - 30, E0 + 230, N0 + 230)
+    z = np.full((400, 400), 200, "float32")
+    with rasterio.open(tmp_path / "dem.tif", "w", driver="GTiff", width=400, height=400, count=1, dtype="float32",
+                       crs="EPSG:3857", transform=rasterio.transform.from_bounds(*bounds, 400, 400)) as dst:
+        dst.write(z, 1)
+    (tmp_path / "b").mkdir()
+    out = tmp_path / "b"
+    m.own_terrain(tmp_path / "dem.tif", m.fetch_terrain.read_boundary(tmp_path / "land.geojson"), out)
+    land = gpd.read_file(out / "boundary.gpkg")
+    assert land.crs.to_epsg() == 32633 and land.area.sum() == pytest.approx(40000, rel=0.002)
+
+
+def test_state_plane_feet_without_a_unit_are_refused(tmp_path):
+    terrain(tmp_path)
+    rewrite(tmp_path, lambda z: z, crs="EPSG:2263")
+    with pytest.raises(m.SiteError, match="metres"):
+        m.own_terrain(tmp_path / "dem.tif", m.fetch_terrain.read_boundary(tmp_path / "land.geojson"), tmp_path)
+
+
+def test_measure_covers_the_ends_and_knows_the_direction(tmp_path):
+    p = m.Project(tmp_path)
+    p.config["project"]["crs"] = CRS
+    (tmp_path / "raster").mkdir()
+    y, x = np.mgrid[0:100, 0:200].astype(float)
+    for name, z in (("work-dem", 100 + 0.005 * x + np.where(x > 180, 0.05 * (x - 180), 0)), ("valley-distance", x)):
+        with rasterio.open(tmp_path / "raster" / f"{name}.tif", "w", driver="GTiff", width=200, height=100, count=1,
+                           dtype="float32", crs=CRS, transform=from_origin(E0, N0 + 100, 1, 1)) as dst:
+            dst.write(z.astype("float32"), 1)
+    line = shapely.LineString([(E0 + 5, N0 + 50), (E0 + 195, N0 + 50)])
+    pieces = m.measure(p, [line])
+    assert pieces.length.sum() == pytest.approx(line.length)
+    assert pieces.to_valley.all()                                  # it falls 0.5% towards the valley at x = 0
+    assert pieces.steep.iloc[-1] and not pieces.steep.iloc[:60].any()    # the steep end is seen
