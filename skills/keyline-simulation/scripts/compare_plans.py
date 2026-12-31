@@ -35,7 +35,7 @@ SOILS = {
     "clay-loam": (0.10, 20.88, 0.309), "silty-clay-loam": (0.10, 27.30, 0.432), "sandy-clay": (0.06, 23.90, 0.321),
     "silty-clay": (0.05, 29.22, 0.423), "clay": (0.03, 31.63, 0.385)}
 EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still take water
-MAX_CELLS = 60_000
+MAX_CELLS = 30_000
 
 
 def task(folder, soil, rain_mm, minutes):

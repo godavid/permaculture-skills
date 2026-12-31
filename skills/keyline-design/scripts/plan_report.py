@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape as xml
 import geopandas as gpd
 import numpy as np
 from PIL import Image
+import pyogrio
 import rasterio
 from rasterio.windows import from_bounds
 import shapely
@@ -79,7 +80,13 @@ def exports(project, summary, plan, folder):
         '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="keyline-design" '
         f'xmlns="http://www.topografix.com/GPX/1/1">{tracks}</gpx>\n', encoding="utf-8")
     files = [f"{name}-rows.kml", f"{name}-rows.gpx"]
-    for original, copy in (("pattern.gpkg", "plan.gpkg"), ("passes.gpkg", "passes.gpkg"),
+    # The working file's own rip layers follow another rule than do_not_rip; two answers would confuse.
+    for layer, _ in pyogrio.list_layers(source / "pattern.gpkg"):
+        if layer not in ("rips", "no_rip"):
+            data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
+            pyogrio.write_dataframe(data, folder / f"{name}-plan.gpkg", layer=layer, driver="GPKG")
+    files.append(f"{name}-plan.gpkg")
+    for original, copy in (("passes.gpkg", "passes.gpkg"),
                            ("stakeout-stake_points.csv", "stakes.csv")):
         if (source / original).exists():
             shutil.copyfile(source / original, folder / f"{name}-{copy}")

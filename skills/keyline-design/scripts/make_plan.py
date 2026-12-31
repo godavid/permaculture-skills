@@ -74,6 +74,9 @@ def answers(site):
                         if isinstance(site, dict) else "The site file must be a JSON object.")
     if not site.get("boundary"):
         raise SiteError('The site file needs "boundary": a GeoJSON, KML or GeoPackage outline of the land.')
+    for field in ("boundary", "terrain"):
+        if site.get(field) is not None and not isinstance(site[field], str):
+            raise SiteError(f'"{field}" must be a file name.')
     use = site.get("use") or "silvopasture"
     if not isinstance(use, str) or use not in SPACING:
         raise SiteError(f'"use" must be one of: {", ".join(SPACING)}.')
@@ -137,12 +140,22 @@ def own_terrain(source, boundary, out):
         if unit not in ("", "m", "metre", "meter", "metres", "meters") or (not unit and feet):
             raise SiteError("The terrain heights are not clearly in metres (perhaps in feet). Convert them to metres and "
                             "save the file with the unit \"m\".")
-        z = src.read(1).astype("float32")
+        if src.dtypes[0] in ("uint8", "int8"):
+            raise SiteError("The terrain file is a picture (8 bits per cell), not heights. Export the heights themselves.")
+        z = (src.read(1).astype("float64") * src.scales[0] + src.offsets[0]).astype("float32")
         bad = ~np.isfinite(z) | (np.abs(z) > 9000) | (src.read_masks(1) == 0)
         # A gap that was saved as 0 without saying so: land does not jump to exactly 0.
         zero = (z == 0) & ~bad
         if zero.any() and (~bad & ~zero).any() and np.percentile(np.abs(z[~bad & ~zero]), 1) > 5:
             bad |= zero
+        # Any other filler (-999, 8888): one repeated value, far from every other height.
+        for _ in range(3):
+            heights = np.unique(z[~bad])
+            if len(heights) < 3:
+                break
+            for value, next_one in ((heights[0], heights[1]), (heights[-1], heights[-2])):
+                if abs(value - next_one) > 20:
+                    bad |= z == value
         z[bad] = fetch_terrain.NODATA
         point = boundary.centroid
         t = src.transform
@@ -170,12 +183,19 @@ def own_terrain(source, boundary, out):
             z = warped
     area = fetch_terrain.project(boundary, crs)
     inside = geometry_mask([area], z.shape, transform, invert=True)
-    covered = float((z[inside] != fetch_terrain.NODATA).sum() * cell ** 2 / area.area)
+    known = z[inside][z[inside] != fetch_terrain.NODATA]
+    extent = shapely.box(*rasterio.transform.array_bounds(*z.shape, transform))
+    covered = float(len(known) / max(1, inside.sum()) * area.intersection(extent).area / area.area)
     if covered < 0.05:
         raise SiteError("The terrain file does not cover the land. Check both files and their coordinate systems.")
     if covered < 0.995 and fetch_terrain.usable_for(cell) == "rows":
         raise SiteError(f"The terrain file has no heights for {1 - covered:.1%} of the land. Rows cannot be measured there. "
                         "Fill the gap with a better survey, or draw the outline without that part.")
+    if fetch_terrain.usable_for(cell) == "rows" and np.ptp(known) > 0:
+        steps = np.diff(np.unique(np.round(known, 3)))
+        if np.median(steps) > 0.09 and len(known) > 500:
+            raise SiteError(f"The heights are rounded to about {np.median(steps):.1f} m. Slopes of 1% cannot be measured on them. "
+                            "Export the terrain again with centimetres (32-bit float).")
     with rasterio.open(out / "dem.tif", "w", driver="GTiff", count=1, width=z.shape[1], height=z.shape[0], dtype="float32",
                        crs=crs, transform=transform, nodata=fetch_terrain.NODATA, compress="deflate", tiled=True) as dst:
         dst.write(z, 1)
@@ -227,8 +247,9 @@ def avoid_layers(items, folder, out, crs, boundary):
         if not all(np.isfinite(p.bounds).all() for p in shapes) or shapely.union_all(shapes).distance(boundary) > 10_000:
             raise SiteError(f'"{name}" lies more than 10 km from the land. Its coordinates may be swapped or wrong.')
         rings = [p.geom_type == "LineString" and p.is_closed for p in shapes]
-        shapes = [shapely.Polygon(p) if ring else p for p, ring in zip(shapes, rings)]
-        if margin == 0 and any(shapely.get_dimensions(shapes) < 2):
+        # The line itself is kept as well: the area of a line that crosses itself can miss parts of it.
+        shapes += [shapely.make_valid(shapely.Polygon(p)) for p, ring in zip(shapes, rings) if ring]
+        if margin == 0 and any(d < 2 and not ring for d, ring in zip(shapely.get_dimensions(shapes), rings)):
             raise SiteError(f'"{name}" has lines or points: give it "margin_m", the distance to keep on each side.')
         area = shapely.make_valid(shapely.union_all(shapely.buffer(shapes, margin)))
         area = shapely.union_all([p for p in shapely.get_parts(area) if p.geom_type.endswith("Polygon")])
@@ -562,6 +583,9 @@ def recommend(plans):
                              f"of which {long['risk_share']:.0%} would be too steep or lead water towards a valley."
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
+        pick = min(passing.values(), key=lambda p: p["risk_share"])
+        text = "It has the smallest share of risky row length among the plans that passed every check."
+    if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
     if pick["risk_share"] >= 0.005:
@@ -588,6 +612,10 @@ def expert_choices(expert):
             raise SiteError(f'Set {key} with "{own[key]}" in the site file, not under "expert".')
         if key.startswith("project."):
             raise SiteError(f"{key} cannot be changed here.")
+        if expert["settings"][key] is None or isinstance(expert["settings"][key], dict):
+            raise SiteError(f"{key} needs a value.")
+    if not all(isinstance(x, str) for x in expert.get("keypoints", [])):
+        raise SiteError('"expert.keypoints" must be a list of ids such as "V1-A1".')
     return expert
 
 
@@ -659,7 +687,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
     prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
     # The step's own warnings about the strip outside the land say one thing; say it once and plainly.
-    warnings = [*unused, *(w for w in prepared["warning"] if "outer strip" not in w and "outside" not in w)]
+    warnings = [*unused, *(w for w in prepared["warning"]
+                                     if not any(x in w for x in ("outer strip", "outside", "Inner cells")))]
     beyond, wanted = prepared["dem"]["real_buffer_m"], project.config["dem"]["buffer_m"]["value"]
     if beyond < wanted:
         warnings.append(f"The terrain data end {beyond:.0f} m beyond the land. Water that comes from further up is not seen "

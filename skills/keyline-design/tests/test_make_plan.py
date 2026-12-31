@@ -92,6 +92,7 @@ def plan(family, length, risk, ok=True):
     ([plan("long", 1000, 0.6), plan("wide", 900, 0.2)], "wide"),
     ([plan("long", 1000, 0.6), plan("water", 900, 0.3)], None),
     ([plan("long", 1000, 0, ok=False), plan("water", 800, 0.2), plan("wide", 900, 0.01)], "wide"),
+    ([plan("long", 1000, 0.5), plan("water", 900, 0.3), plan("wide", 800, 0.15)], "wide"),
     ([plan("long", 1000, 0, ok=False)], None)])
 def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
@@ -113,6 +114,7 @@ def test_whole_run(tmp_path):
     # Every published row lies on the land, in both the phone file and the GIS file.
     rows = gpd.read_file(out / "result" / f"{chosen['family']}-plan.gpkg", layer="rows")
     assert len(rows) == chosen["rows"] and rows.within(land.buffer(0.01)).all()
+    assert "rips" not in gpd.list_layers(out / "result" / f"{chosen['family']}-plan.gpkg").name.tolist()
     ns = {"k": "http://www.opengis.net/kml/2.2"}
     kml = ET.parse(out / "result" / f"{chosen['family']}-rows.kml")
     marks = {q.find("k:name", ns).text: shapely.LineString(
@@ -153,6 +155,10 @@ def test_closed_line_keeps_the_inside_clear_and_bad_files_stop(tmp_path):
     layers, told, unused = m.avoid_layers(pond, tmp_path, out, CRS, land)
     area = gpd.read_file(tmp_path / layers[0].split("|")[0], layer="avoid_1").geometry.iloc[0]
     assert area.contains(shapely.Point(E0 + 100, N0 + 100)) and "inside" in told[0] and not unused
+    eight = shapely.LineString([(E0 + 50, N0 + 50), (E0 + 90, N0 + 90), (E0 + 90, N0 + 50), (E0 + 50, N0 + 90), (E0 + 50, N0 + 50)])
+    layers, *_ = m.avoid_layers(file("eight.gpkg", [eight]), tmp_path, out, CRS, land)
+    area = gpd.read_file(tmp_path / layers[0].split("|")[0], layer="avoid_1").geometry.iloc[0]
+    assert area.buffer(0.01).contains(eight.buffer(3.9))
     with pytest.raises(m.SiteError, match="nothing drawn"):
         m.avoid_layers(file("empty.gpkg", []), tmp_path, out, CRS, land)
     with pytest.raises(m.SiteError, match="10 km"):
@@ -163,7 +169,8 @@ def test_closed_line_keeps_the_inside_clear_and_bad_files_stop(tmp_path):
 
 @pytest.mark.parametrize("expert, text", [
     ({"valley_treshold_m2": 1000}, "may only have"), ({"settings": {"pattern.row_spacing_m": 12}}, "row_spacing_m"),
-    ({"settings": {"project.dem": "x"}}, "cannot"), ({"keypoints": "V1-A1"}, "wrong form")])
+    ({"settings": {"project.dem": "x"}}, "cannot"), ({"keypoints": "V1-A1"}, "wrong form"),
+    ({"keypoints": [1]}, "list of ids"), ({"settings": {"metrics.p90_max_pct": None}}, "needs a value")])
 def test_expert_fields_are_checked(expert, text):
     with pytest.raises(m.SiteError, match=text):
         m.expert_choices(expert)
@@ -187,7 +194,7 @@ def imported(tmp_path):
     return rasterio.open(out / "dem.tif")
 
 
-@pytest.mark.parametrize("gap", [0, -9999, float("nan")])
+@pytest.mark.parametrize("gap", [0, -9999, -999, 8888, float("nan")])
 def test_an_undeclared_gap_becomes_missing_data(tmp_path, gap):
     terrain(tmp_path)
 
@@ -253,3 +260,37 @@ def test_measure_covers_the_ends_and_knows_the_direction(tmp_path):
     assert pieces.length.sum() == pytest.approx(line.length)
     assert pieces.to_valley.all()                                  # it falls 0.5% towards the valley at x = 0
     assert pieces.steep.iloc[-1] and not pieces.steep.iloc[:60].any()    # the steep end is seen
+
+
+def test_whole_metres_and_pictures_are_refused_and_scale_is_applied(tmp_path):
+    terrain(tmp_path)
+    with rasterio.open(tmp_path / "dem.tif") as src:
+        z = src.read(1)
+    profile = dict(driver="GTiff", width=260, height=260, count=1, crs=CRS, transform=from_origin(E0 - 30, N0 + 230, 1, 1))
+
+    def save(values, dtype, scale=1.0):
+        with rasterio.open(tmp_path / "dem.tif", "w", dtype=dtype, **profile) as dst:
+            dst.write(values.astype(dtype), 1)
+            dst.scales = (scale,)
+    outline = m.fetch_terrain.read_boundary(tmp_path / "land.geojson")
+    for values, dtype, text in ((np.round(z), "int16", "rounded"), (np.round(z), "float32", "rounded"), (z - 100, "uint8", "picture")):
+        save(values, dtype)
+        with pytest.raises(m.SiteError, match=text):
+            m.own_terrain(tmp_path / "dem.tif", outline, tmp_path)
+    save(np.round(z * 100), "int32", scale=0.01)
+    with imported(tmp_path) as dem:
+        assert np.abs(dem.read(1) - z).max() < 0.01
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.3, 0.5, 0.9])
+def test_a_covered_land_is_never_called_a_gap(tmp_path, shift):
+    terrain(tmp_path)
+    land = shapely.box(E0 + shift, N0 + shift, E0 + 60 + 2 * shift, N0 + 60 + 2 * shift)
+    gpd.GeoDataFrame(geometry=[land], crs=CRS).to_crs(4326).to_file(tmp_path / "land.geojson", driver="GeoJSON")
+    imported(tmp_path).close()
+
+
+@pytest.mark.parametrize("change", [{"terrain": 5}, {"boundary": 5}])
+def test_file_names_must_be_text(change):
+    with pytest.raises(m.SiteError, match="file name"):
+        m.answers({"boundary": "a.kml", **change})
