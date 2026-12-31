@@ -340,6 +340,18 @@ class TerrainAndRuns(unittest.TestCase):
                                  '</Metadata></PAMDataset>', encoding="utf-8")
             np.testing.assert_array_equal(self.t.read_file(file_path), original)
 
+    def test_mask_of_a_name_that_differs_only_in_case(self):
+        self.raster("field", self.z)
+        self.raster("FIELD", self.z)
+        lower, upper = self.path_of / "field.tif", self.path_of / "FIELD.tif"
+        if lower.samefile(upper):
+            self.skipTest("This file system ignores case.")
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK="NO"), rasterio.open(lower, "r+") as src:
+            src.write_mask(np.ones(self.z.shape, bool))
+        self.assertFalse(Path(str(upper) + ".msk").exists())
+        with self.assertRaisesRegex(ValueError, "Sidecar file"):
+            self.t.read_file(str(upper))
+
     def test_statistics_with_and_without_external_mask(self):
         with rasterio.Env(GDAL_PAM_ENABLED="YES", GDAL_DISABLE_READDIR_ON_OPEN="FALSE",
                           GDAL_TIFF_INTERNAL_MASK="NO"):
@@ -401,9 +413,10 @@ class TerrainAndRuns(unittest.TestCase):
                     self.t.read_file(str(path_of))
 
     def test_hidden_or_ambiguous_sidecar(self):
-        for end in (".msk", ".MSK", ".aux.xml", "faulty", "both"):
+        # Names that differ only in case would share one mask: GDAL ignores case when it looks for it.
+        for n, end in enumerate((".msk", ".MSK", ".aux.xml", "faulty", "both")):
             with self.subTest(end=end):
-                title = "sidecar-" + end.lstrip(".")
+                title = f"sidecar-{n}"
                 self.raster(title, self.z)
                 path_of = self.path_of / (title + ".tif")
                 outer = Path(str(path_of)+".msk")
