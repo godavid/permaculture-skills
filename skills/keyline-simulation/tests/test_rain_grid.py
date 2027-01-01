@@ -45,6 +45,13 @@ def test_report_cell_budget_when_only_a_large_grid_has_a_complete_rim(tmp_path):
     assert "offset" not in task["terrain"]
 
 
+def test_reused_output_folder_stops_before_reading_the_grid(tmp_path, capsys):
+    (tmp_path / "result").mkdir()
+    (tmp_path / "result/plan.json").write_text("{}", encoding="utf-8")
+    assert c.main([str(tmp_path), "--soil", "loam", "--out", str(tmp_path)]) == 1
+    assert "target already exists" in capsys.readouterr().err
+
+
 def test_try_alignment_before_finer_cells(tmp_path):
     task = grid(tmp_path, apron=2)
     with pytest.raises(ValueError, match="drainage rim"):

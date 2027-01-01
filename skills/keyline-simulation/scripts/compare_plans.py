@@ -201,6 +201,8 @@ def main(argv=None):
             raise ValueError("Rain must be 1 to 500 mm and the storm 5 to 2880 minutes.")
         if not (a.folder / "result" / "plan.json").is_file():
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
+        if out.exists():
+            raise FileExistsError(f"The target already exists, give a new folder: {out}")
         k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
         note = fit_grid(k)
