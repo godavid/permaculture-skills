@@ -26,17 +26,17 @@ bash <skill>/scripts/run.sh compare_plans keyline-plan --soil loam --rain 40 --m
 `keyline-plan` is the output folder of `make_plan`. It needs [`uv`](https://docs.astral.sh/uv/) and a C++17 compiler
 available as `c++`, on Linux or macOS. A few hectares take minutes, a large farm longer. `rain.md` holds the result.
 
-Compare the gain over untreated land with the gain per kilometre actually ripped. A longer treatment can gain more
-water in total but less per kilometre. To check what depends on the assumed infiltration rate, add `--sensitivity`.
-This runs three times as many cases. It repeats both soil states with the slot alone (no faster infiltration), then
-with both effects off. The last run should match untreated land. If the ranking changes with the slot alone,
-check infiltration in the field before using it to choose a layout.
-
 If grouping the elevation cells would leave gaps at the drainage rim, the comparison can try a different
 alignment, then one finer grid. It does this only for groups of 2, 3 or 4 cells per side and only after the
 ungrouped grid passes the coverage check. An alternative grid must also fit the tree positions and
 ripped strips of every plan. All plans share one grid, selected before the storm runs.
 Mention any change recorded in `rain.md`. A small difference can depend on the grid.
+
+Compare the gain over untreated land with the gain per kilometre actually ripped. A longer treatment can gain more
+water in total but less per kilometre. To check what depends on the assumed infiltration rate, add `--sensitivity`.
+This runs three times as many cases. It repeats both soil states with the slot alone (no faster infiltration), then
+with both effects off. The last run should match untreated land. If the ranking changes with the slot alone,
+check infiltration in the field before using it to choose a layout.
 
 Tell the user:
 
