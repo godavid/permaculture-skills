@@ -1,3 +1,4 @@
+"""assign_species: the assignment file, the species of every tree and the planting list, on synthetic rows."""
 import csv
 import hashlib
 import json

@@ -1,3 +1,4 @@
+"""plan_io: row numbers, checked plan files, refusals and safe output, on synthetic run folders."""
 import csv
 import hashlib
 import json

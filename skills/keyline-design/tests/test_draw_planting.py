@@ -1,3 +1,4 @@
+"""draw_planting: sheet size and scale, row numbers, legend and refusals of the printed drawing, on synthetic rows."""
 import csv
 import json
 import math

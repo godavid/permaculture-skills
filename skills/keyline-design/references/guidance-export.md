@@ -32,7 +32,7 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 | `shapefile/boundary.*` | The outline of the land |
 | `shapefile/do_not_rip.*` | The do-not-rip stretches of the plan, when it has any |
 | `README.txt` | What the operator has to know, with the rows that touch a do-not-rip stretch |
-| `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the plan id behind each line name, `"tested_on_display": false` |
+| `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the row or pass id behind each line name, `"tested_on_display": false` |
 
 A second run replaces the whole folder of the same name, so no line of an earlier drawing stays in it; when the
 new export cannot be written, the earlier folder stays as it was. The new export is built in

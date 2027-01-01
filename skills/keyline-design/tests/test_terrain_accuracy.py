@@ -1,3 +1,4 @@
+"""terrain_accuracy: what a stated vertical accuracy resolves, on synthetic planes."""
 import hashlib
 import json
 import math
