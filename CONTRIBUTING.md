@@ -36,7 +36,7 @@ skills/<name>/tests/         required when there are scripts
 - **A row in the README table.**
 
 `uv run tests/test_skills.py` installs every skill into an empty folder, as a user would, and checks the header, the links and
-the README row. It needs `uv` and Node.js.
+the README row. It needs `uv` and Node.js 22.20 or newer.
 
 If results can get better or worse without a test failing, add a benchmark under `benchmarks/<subject>/`. The
 [keyline design notes](docs/keyline.md) show how the first skills were planned.

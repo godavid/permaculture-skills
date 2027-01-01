@@ -4,7 +4,7 @@
 # ///
 """Installs every folder of skills/ as a user would, and checks the installed copies: uv run tests/test_skills.py
 
-Needs Node.js. The installer decides which SKILL.md is valid, so this file does not repeat its rules."""
+Needs Node.js 22.20 or newer. The installer decides which SKILL.md is valid, so this file does not repeat its rules."""
 import os
 from pathlib import Path
 import re
@@ -34,19 +34,24 @@ class SkillFolders(unittest.TestCase):
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
-        subprocess.run(["npx", "--yes", "skills@1.13.1", "add", str(ROOT), "--skill", "*", "--agent", "claude-code", "--copy", "-y"],
-                       cwd=temp.name, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       env=os.environ | {"DISABLE_TELEMETRY": "1"})
+        run = subprocess.run(["npx", "--yes", "skills@1.13.1", "add", str(ROOT), "--skill", "*", "--agent", "claude-code", "--copy", "-y"],
+                             cwd=temp.name, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             encoding="utf-8", env=os.environ | {"DISABLE_TELEMETRY": "1", "NO_COLOR": "1"})
+        cls.output = "\nThe installer said:\n" + run.stdout
+        if run.returncode:
+            raise RuntimeError(cls.output)
         cls.installed = sorted((Path(temp.name).resolve() / ".claude" / "skills").iterdir())
 
     def test_every_skill_installs_under_its_folder_name(self):
         self.assertEqual([p.name for p in self.installed], NAMES,
-                         "the installer skipped a skill or renamed it: check the header of its SKILL.md")
+                         "the installer skipped a skill or renamed it: check the header of its SKILL.md" + self.output)
 
     def test_header(self):
         for skill in self.installed:
             with self.subTest(skill=skill.name):
                 h = yaml.safe_load((skill / "SKILL.md").read_text(encoding="utf-8").split("\n---", 1)[0])
+                self.assertEqual(h["name"], skill.name, "the name in SKILL.md must equal the folder")
+                self.assertRegex(skill.name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
                 self.assertLessEqual(len(h["description"]), 1024, "the description is too long")
                 self.assertEqual(h.get("license"), "MIT")
 
