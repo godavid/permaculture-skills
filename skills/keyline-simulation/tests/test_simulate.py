@@ -773,13 +773,15 @@ class TerrainAndRuns(unittest.TestCase):
     def test_rip_budget_requires_a_positive_length_and_treatment(self):
         base = self.k["plans"][0]
         inputs(dict(self.k, plans=[base, dict(self.p, rip_budget_m=.001)]))
+        with self.assertRaisesRegex(ValueError, "rip_budget_m.*baseline"):
+            inputs(dict(self.k, plans=[dict(self.p, rip_budget_m=5.), base]))
         with self.assertRaisesRegex(ValueError, "rip_budget_m.*metrics"):
             inputs(dict(self.k, plans=[base, dict(self.p, rip_budget_m=5., metrics="full-drawing.json")]))
         for value in (None, True, "4", 0, -1, .0009, np.inf, np.nan):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 inputs(dict(self.k, plans=[base, dict(self.p, rip_budget_m=value)]))
         with self.assertRaises(ValueError):
-            inputs(dict(self.k, plans=[dict(base, rip_budget_m=1.), self.p]))
+            inputs(dict(self.k, plans=[base, dict(base, id="skipped", rip_budget_m=1.)]))
 
     def test_numbers_checked_before_handover(self):
         a = next(iter(self.k["states"].values()))

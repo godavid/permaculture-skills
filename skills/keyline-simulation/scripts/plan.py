@@ -209,6 +209,8 @@ def inputs(k):
             number(p["tree_spacing_m"], "tree_spacing_m", 1e-3)
         if "rip_budget_m" in p:
             number(p["rip_budget_m"], "rip_budget_m", .001)
+            if not plans:
+                raise ValueError("A rip_budget_m comparison cannot be the baseline. Give the reference plan first.")
             if p["subsoiling"] == "none":
                 raise ValueError("rip_budget_m needs a plan with subsoiling.")
             if "metrics" in p:

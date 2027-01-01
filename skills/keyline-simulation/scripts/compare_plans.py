@@ -111,13 +111,18 @@ def _ranking(plans, titles, runs, control_ok):
 
 
 def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
+    def metres(value):
+        if rip_budget_m is None:
+            return f"{value:,.0f}"
+        return f"{value:,.3f}".rstrip("0").rstrip(".")
+
     area = outcome["area_m2"]
     base = next(p for p in outcome["plans"] if p["id"] == "untreated")
     loads = {(p, rain) for source, p, rain in new_strips(outcome.get("log", [])) if source == base["id"]}
     lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
              "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
     if rip_budget_m is not None:
-        lines += [f"**Fixed length:** each treated plan uses {rip_budget_m:g} m of ripping. "
+        lines += [f"**Fixed length:** each treated plan uses {metres(rip_budget_m)} m of ripping. "
                   "After breaks and skips, the model keeps the same fraction around the centre of each "
                   "eligible stretch of that plan. Tree positions stay fixed. This compares length only. "
                   "Turns, travel time and the number of passes can differ.", ""]
@@ -137,7 +142,7 @@ def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
             per_km = f"{more * 1000 / length:+.2f} m³/km" if length > 0 else "–"
             name = "No ripping" if p is base else titles.get(p["id"], p["id"])
             lines.append(f"| {name} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
-                         f"{gain} | {length:,.0f} m | {per_km} | {c['outflow_m3']:.0f} m³ | "
+                         f"{gain} | {metres(length)} m | {per_km} | {c['outflow_m3']:.0f} m³ | "
                          f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
         lines.append("")
         slot, off = f"{state}-slot.storm", f"{state}-none.storm"

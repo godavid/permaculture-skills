@@ -104,9 +104,9 @@ Lines lie inside the boundary and cross no excluded area. With subsoiling, the f
 applies the `rips` layer and `skip` mask. It shares the length between all remaining pieces of rows
 and passes in proportion to their lengths. A piece keeps its middle, with equal cuts at both ends.
 The original drawing and tree positions stay the same. The original geometry report cannot
-certify the shortened treatment. A plan with `rip_budget_m` cannot supply `metrics` or be kept
-as the chosen plan. The run stops if
-there is too little eligible length or if fitting a strip changes the total by more than 1 mm
+certify the shortened treatment. A plan with `rip_budget_m` cannot be the baseline (first plan),
+supply `metrics` or be kept as the chosen plan. The run stops if there is too little eligible
+length or if fitting a strip changes the total by more than 1 mm
 or 0.001%, whichever is smaller. The short pieces model a comparison, not new machine passes.
 
 **Using `metrics`.** The report binds the plan to the files it was measured on, so keep them unchanged:

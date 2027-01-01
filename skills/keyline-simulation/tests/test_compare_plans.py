@@ -62,6 +62,11 @@ def test_gain_per_km_uses_the_simulated_rip_length():
     assert "inf%" not in text and "nan" not in text.lower()
     assert "| All skipped | 0.0 mm | +0.0 m³ |" in text
     assert "Slot alone" not in text
+    for length in (12.5, .001):
+        outcome["plans"] = [plan("untreated", 0, 1), plan("short", length, 2)]
+        text = c.table(outcome, {"short": "Short"}, "loam", 40, 60, rip_budget_m=length)
+        assert f"uses {length} m of ripping" in text
+        assert text.count(f"| {length} m |") == 2
 
 
 def test_controls_keep_soil_and_rain_fixed(tmp_path):
