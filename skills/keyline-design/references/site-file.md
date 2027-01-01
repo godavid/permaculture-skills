@@ -66,7 +66,8 @@ Check the result again. Fewer rows may fit.
 
 The comparison and each plan's `layout` in `result/plan.json` measure all retained rows together. A sample counts
 as within target if at least one side faces another row and every measured side is within tolerance. A narrow side
-takes precedence over a wide one. A wider gap across excluded ground is ignored. Shares use all row length, including
+takes precedence over a wide one. Gaps above the target that cross over 0.5 m of excluded ground are ignored.
+Shares use all row length, including
 places with no measured side. The separate minimum distance includes row tips and excluded ground. It is empty if
 there is no pair within twice the target.
 

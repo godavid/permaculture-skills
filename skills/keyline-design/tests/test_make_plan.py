@@ -167,6 +167,7 @@ def test_whole_run(tmp_path):
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
     assert "Target spacing" in page and "Closest rows" in page
+    assert "Within target / unmeasured" in page and "shares of the workable area" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3
     for p in s["plans"]:    # the shares come from the measured pieces, also where rows were cut

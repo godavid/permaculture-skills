@@ -230,7 +230,7 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
               ("Target spacing", lambda p: f"{p['spacing_m']:g} ± {p['layout']['tolerance_m']:g} m"),
-              ("Within target / no facing row",
+              ("Within target / unmeasured",
                lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
               ("Closest rows, including tips",
                lambda p: f"{p['layout']['closest_m']:.2f} m" if p["layout"]["closest_m"] is not None
@@ -254,9 +254,12 @@ def compare(plans, subsoiling, limit, limits_changed):
                     for p in plans)
     return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
             f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>"
-            "<p>Spacing includes neighbouring groups. The shares are of total row length. Every measured side must "
-            "be within target. A place with no facing row on either side within twice the target spacing counts "
-            "separately. The closest tips may belong to different groups across a path.</p>"
+            "<p>Spacing includes neighbouring groups. The shares are of total row length. A place is within target "
+            "when at least one side is measured and every measured side fits. We look for facing rows within twice "
+            "the target and ignore gaps above the target that cross more than 0.5 m of excluded ground. "
+            "Unmeasured means neither side gives a usable gap. The minimum distance still includes tips and "
+            "rows across paths.</p>"
+            "<p>Row strips and headlands are shares of the workable area.</p>"
             "<p>A selected point can guide a group without a row passing through the point. "
             "Other groups follow additional contours.</p>")
 
