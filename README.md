@@ -1,7 +1,7 @@
 # Permaculture skills
 
-**Plan tree rows that follow the shape of your land. Ask your AI assistant in plain words, and get a measured map that you
-can take out to the field.**
+**Skills that teach your AI assistant to help you design land. The first ones plan tree rows that follow the shape of your
+land: ask in plain words, and get a measured map that you can take out to the field.**
 
 ![A hillside seen from the air, with yellow tree rows curving around it and blue lines where water runs](docs/images/liget-tree-rows.webp)
 
@@ -67,19 +67,27 @@ suggests one.
   works too. With coarser data you get a sketch of valleys and ridges, but no rows.
 - **[`uv`](https://docs.astral.sh/uv/)**, a free tool that runs the calculations. Your assistant can help you install it.
 
-## The two skills
+## The skills
+
+Keyline design is the first subject. Skills for other parts of land design will join this table as they are ready.
 
 | Skill | What it does |
 |---|---|
 | [`keyline-design`](skills/keyline-design/SKILL.md) | Turns the outline of your land into measured row plans, with a map and files for the field. |
 | [`keyline-simulation`](skills/keyline-simulation/SKILL.md) | Lets a rainstorm fall on the finished plans in a computer model, and compares how much water soaks in and how evenly. Runs only when you ask. Also needs Linux or macOS and a C++17 compiler (`c++`). |
 
+You do not have to install them all. To install only one, add its name:
+
+```bash
+npx skills add godavid/permaculture-skills --skill keyline-design
+```
+
 You can also copy a folder from `skills/` into your assistant's own skills folder.
 
 ## What it cannot promise
 
-This is **experimental**. The plans are measured against clear geometric rules, but nobody has shown yet that they are
-better than what a good designer draws by hand, or that they save any water on a real field.
+The keyline skills are **experimental**. The plans are measured against clear geometric rules, but nobody has shown yet that
+they are better than what a good designer draws by hand, or that they save any water on a real field.
 
 Before you dig or plant, check the levels on site, look for buried pipes and cables, and ask about permits. Try one group of
 rows first.
@@ -89,11 +97,11 @@ rows first.
 You do not have to be a programmer. A place where the plan came out wrong is as useful as code:
 [open an issue](https://github.com/godavid/permaculture-skills/issues) with a picture and say what you would draw instead.
 Issues are public, so share only land you are happy for everyone to see.
-Better drawing rules, a better water model and height maps from more countries are welcome too.
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how a change is tested.
+Better drawing rules, a better water model and height maps from more countries are welcome too, and so are ideas for a new
+skill. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to add one and how a change is tested.
 
 ## Sources and licence
 
-The method follows P. A. Yeomans' keyline plan and later practice. [rules.md](skills/keyline-design/references/rules.md)
+The keyline method follows P. A. Yeomans' keyline plan and later practice. [rules.md](skills/keyline-design/references/rules.md)
 lists the rules, where they come from and what is disputed. Code and text: [MIT](LICENSE). Terrain data keep their own
 licences.

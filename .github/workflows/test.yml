@@ -9,22 +9,50 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  design:
+  structure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skills: ${{ steps.list.outputs.skills }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - run: python3 -m unittest discover tests
+      # Every skill with tests gets its own job. The keyline- prefix is dropped because branch protection
+      # on main requires checks with the names "design" and "simulation".
+      - id: list
+        shell: bash
+        run: |
+          printf '%s\n' skills/*/tests | cut -d/ -f2 | jq -Rnc '[inputs | {skill: ., check: ltrimstr("keyline-")}]' |
+            sed 's/^/skills=/' | tee -a "$GITHUB_OUTPUT"
+  skill:
+    needs: structure
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.structure.outputs.skills) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: bash skills/keyline-design/scripts/run.sh --test
-  simulation:
+      - run: bash "skills/$SKILL/scripts/run.sh" --test
+        env:
+          SKILL: ${{ matrix.skill }}
+  # One check that is green only when every skill passed, also the ones added later.
+  all-skills:
+    needs: [structure, skill]
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: bash skills/keyline-simulation/scripts/run.sh --test
+      - run: '[[ "$STRUCTURE $SKILLS" == "success success" ]]'
+        shell: bash
+        env:
+          STRUCTURE: ${{ needs.structure.result }}
+          SKILLS: ${{ needs.skill.result }}
   benchmark:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -33,4 +61,4 @@ jobs:
         with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - shell: bash
-        run: bash benchmarks/run.sh "$RUNNER_TEMP/benchmark" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash benchmarks/keyline/run.sh "$RUNNER_TEMP/benchmark" | tee -a "$GITHUB_STEP_SUMMARY"

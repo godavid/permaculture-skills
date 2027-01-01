@@ -1,11 +1,11 @@
 # Benchmark
 
-`bash benchmarks/run.sh` draws plans for made-up terrains, checks them and lets the same storm fall on them. It prints one
+`bash benchmarks/keyline/run.sh` draws plans for made-up terrains, checks them and lets the same storm fall on them. It prints one
 table. Run it on `main` and on your branch, and compare.
 
 ```bash
-bash benchmarks/run.sh              # drawing and rain
-bash benchmarks/run.sh --no-rain    # drawing only
+bash benchmarks/keyline/run.sh              # drawing and rain
+bash benchmarks/keyline/run.sh --no-rain    # drawing only
 ```
 
 | Column | Better |
