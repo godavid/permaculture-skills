@@ -161,7 +161,7 @@ def test_issue_the_checked_stakes_only(tmp_path, change, monkeypatch):
         assert checked_csv == original and checked_points.geometry.iloc[0] == Point(1, 2)
 
 
-@pytest.mark.parametrize("name", ["pattern.gpkg", "passes.gpkg", "no-rip.gpkg"])
+@pytest.mark.parametrize("name", ["pattern.gpkg", "passes.gpkg", "no-rip.gpkg", "metrics.gpkg"])
 def test_export_uses_checked_copy_or_stops(tmp_path, name):
     source = tmp_path / "plans"
     path = source / "water" / name

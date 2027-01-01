@@ -40,9 +40,11 @@ with both effects off. The last run should match untreated land. If the ranking 
 check infiltration in the field before using it to choose a layout.
 
 Use `--sensitivity` when comparing layouts to make a field decision. If only the main cases ran,
-say that the assumed effect of ripping is untested. A ditch or a bank changes the ground itself.
-To assess one, model that earthwork separately and compare it with a contour layout on the same
-soil under the same storm. A ripping result cannot tell you how much water the earthwork holds.
+say that the assumed effect of ripping is untested.
+
+A ditch or a bank changes the ground itself. Judge it only by its own run: model that earthwork
+separately and compare it with a contour layout on the same soil under the same storm. A ripping
+result cannot tell you how much water the earthwork holds, or where it overflows in a larger storm.
 
 To test whether a plan gains more water just by ripping more ground, compare the same total length
 on each treated plan. For example, add `--rip-budget-m 500` and choose a new output folder.

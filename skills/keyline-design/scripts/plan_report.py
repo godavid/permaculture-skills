@@ -25,6 +25,7 @@ from row_lows import row_lows
 from valley_profiles import profiles
 
 MAX_PIXELS = 1400
+COLLECT_GAP_M = 15.0    # a shown collect point keeps this distance from the others and from a main valley line
 
 
 def hillshade(path, bounds):
@@ -151,6 +152,36 @@ def low_marks(lows, x0, y1, size):
         '</tr></thead><tbody>' + "".join(items) + '</tbody></table></div></details>')
 
 
+def thin_collect_points(points, valleys):
+    """The collect points of one plan that the map shows.
+
+    Step 07 (`common.row_metrics`) marks a collect point where the height of a row, measured over full
+    windows of `metrics.window_m`, stops falling and starts rising along the row by more than
+    `metrics.deadband_percent`: halfway between the two window centres. A long row can carry many of them.
+    The rule: first leave out every point within COLLECT_GAP_M of a main valley line, where water gathers
+    anyway. Then go through the rest by row (natural order of `row_id`) and by distance along the row
+    (`s_m`), and keep a point only when no point kept before lies within COLLECT_GAP_M.
+    """
+    if not len(points):
+        return points
+    if len(valleys):
+        points = points[shapely.distance(points.geometry.values, valleys.geometry.union_all()) > COLLECT_GAP_M]
+    order = sorted(range(len(points)), key=lambda i: (k.natural_key(points.row_id.iloc[i]), points.s_m.iloc[i]))
+    kept = []
+    for i in order:
+        if all(points.geometry.iloc[i].distance(points.geometry.iloc[j]) > COLLECT_GAP_M for j in kept):
+            kept.append(i)
+    return points.iloc[kept]
+
+
+def collect_marks(points, x0, y1, size):
+    """Filled dots, apart from the purple rings of the row low points, which are another measure."""
+    return "".join(
+        f'<circle class="collect" cx="{pt.geometry.x - x0:.2f}" cy="{y1 - pt.geometry.y:.2f}" r="{size:.2f}">'
+        f'<title>Water may slow and gather here · {escape(str(pt.row_id))} · {pt.s_m:.1f} m along row</title></circle>'
+        for pt in points.itertuples())
+
+
 def across_wind(rows, wind_from):
     """Share of mapped row length within 30 degrees of perpendicular to the wind."""
     lines = rows.geometry.explode(index_parts=False)
@@ -191,11 +222,17 @@ def write(project, summary, drawings):
            layer("excluded", "base/landform.gpkg", "excluded_areas"),
            layer("ridge", "base/landform.gpkg", "ridge_lines", near=True),
            layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
+    valleys = project.layer("base/landform.gpkg", "valley_main_lines")
     surface, lists = None, {}
     for p in summary["plans"]:
         source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
         p["files"] = exports(project, summary, p, folder, source)
+        # A plan without the layer, or from an older run without the file, shows no collect points.
+        collect = project.layer(f"{source}/metrics.gpkg", "collect_points")
+        known = {"row_id", "s_m"} <= set(collect.columns)
+        collect = thin_collect_points(collect, valleys) if known else collect.iloc[:0]
+        p["collect_points"] = len(collect)
         marks = ""
         if p["ok"]:
             if surface is None:
@@ -217,6 +254,7 @@ def write(project, summary, drawings):
                    + layer("pass", f"{source}/passes.gpkg", "passes")
                    + layer("row", f"{source}/pattern.gpkg", "rows")
                    + drawn("keyline", lines[lines.id.isin(used)].geometry.values)
+                   + collect_marks(collect, x0, y1, span / 260)
                    + marks + drawn("flag", flags) + "</g>")
     svg.append(drawn("boundary", [land]))
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
@@ -273,9 +311,12 @@ h2{font-size:19px;margin:36px 0 8px}
 .key{fill:none;stroke:#111;stroke-width:2;vector-effect:non-scaling-stroke}
 .low{fill:none;stroke:#633a92;stroke-width:2.5;vector-effect:non-scaling-stroke}
 .hide-lows .low{display:none}
-.low-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0 10px}
-.low-toggle[hidden]{display:none}
+.collect{fill:#f28c00;stroke:#111;stroke-width:1;vector-effect:non-scaling-stroke}
+.hide-collect .collect{display:none}
+.low-toggle,.collect-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:6px 18px 10px 0}
+.low-toggle[hidden],.collect-toggle[hidden]{display:none}
 .low-toggle input{width:18px;height:18px;accent-color:#633a92}
+.collect-toggle input{width:18px;height:18px;accent-color:#f28c00}
 .low-list summary{cursor:pointer;font-weight:600;color:#52327c;padding:8px 0}
 .map text{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:3px;vector-effect:non-scaling-stroke}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;border:0;padding:0;margin:0 0 12px}
@@ -298,11 +339,11 @@ const show = () => {
   const plan = document.querySelector('input[name=plan]:checked')?.value ?? document.querySelector('.plan')?.id.slice(5);
   for (const e of document.querySelectorAll('.plan')) e.style.display = e.id === 'plan-' + plan ? '' : 'none';
   for (const e of document.querySelectorAll('.about')) e.hidden = e.id !== 'about-' + plan;
-  const toggle = document.querySelector('#show-lows');
-  if (toggle) {
-    const available = document.querySelector('#plan-' + plan + ' .low');
-    toggle.parentElement.hidden = !available;
-    document.querySelector('.map').classList.toggle('hide-lows', !toggle.checked);
+  for (const [id, mark, hide] of [['#show-lows', '.low', 'hide-lows'], ['#show-collect', '.collect', 'hide-collect']]) {
+    const toggle = document.querySelector(id);
+    if (!toggle) continue;
+    toggle.parentElement.hidden = !document.querySelector('#plan-' + plan + ' ' + mark);
+    document.querySelector('.map').classList.toggle(hide, !toggle.checked);
   }
 };
 document.addEventListener('change', show);
@@ -424,7 +465,21 @@ def page(s, svg, width, height, charts, lists):
         check = (f'<p>The ground rises by at least {s["low_check"]["min_pct"]:g}% on average over {half:g} m '
                  'along the row in each direction. Walk these points after rain. Small rises can be survey noise. '
                  'These points alone cannot tell you where water will collect.</p>')
+    gather = ""
+    if any(p.get("collect_points") for p in plans):
+        c = s["collect_check"]
+        toggle += ('<label class="collect-toggle"><input type="checkbox" id="show-collect" checked>'
+                   'Show where water may slow and gather (orange dots)</label>')
+        gather = (f'<p>Orange dots: water may slow and gather here. Measured over {c["window_m"]:g} m along the row, '
+                  f'the row stops falling and starts rising at the dot, each by more than {c["deadband_pct"]:g}%. '
+                  'A change that small can be survey noise. '
+                  f'The measure leaves out {c["window_m"] / 2:g} m at each row end and rows shorter than the window. '
+                  f'The map leaves out dots within {c["gap_m"]:g} m of a dot already shown, and within '
+                  f'{c["gap_m"]:g} m of a valley floor, where water gathers anyway. '
+                  'The purple low points are a different measure, and neither shows that water will stand. '
+                  'Walk these places after rain.</p>')
     about = "".join(f'<section class="about" id="about-{p["family"]}"><p>{escape(p["about"])}</p>'
+                    + (gather if p.get("collect_points") else "")
                     + (check + lists[p["id"]] if p["id"] in lists else "") + "</section>" for p in plans)
     if charts:
         charts = "<h2>Keypoints on the valley profiles</h2>" + charts
@@ -435,6 +490,8 @@ def page(s, svg, width, height, charts, lists):
         "Walk the keypoints after heavy rain. Check where water slows down and whether the soil is deeper and wetter.",
         "Does the field have drains? Trace them to their outlets. Locate buried pipes and cables. "
         "Check permits before you rip or dig.",
+        "A ditch or a raised bank holds water back. It needs a level or measured sill, a safe overflow path "
+        "for a larger storm, and its own check. The ripping results of this plan say nothing about it.",
         "The method is experimental. Try one group of rows first and watch where the water goes."])
     data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
                      f"Licence: {terrain['licence']}.", terrain.get("attribution") or ""])

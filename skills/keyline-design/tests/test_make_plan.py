@@ -421,6 +421,21 @@ def test_whole_run(tmp_path):
     assert "Too close / too far apart" in page and "Do not rip (overlaps counted once)" in page
     assert "Guide surface" in page and page.count('class="keyline"') >= len(s["plans"])
     assert all("guidelines.gpkg" in p["file_sha256"] for p in s["plans"])
+    assert not any("unusually steep" in w for w in s["warnings"])    # 4.5% above the break
+    assert "safe overflow path for a larger storm" in page
+    valleys = gpd.read_file(out / "base/landform.gpkg", layer="valley_main_lines").geometry.union_all()
+    for p in s["plans"]:
+        # The map shows the collect points of the measured file, thinned by the documented rule.
+        file = out / "plans" / p["id"] / "metrics.gpkg"
+        assert p["file_sha256"]["metrics.gpkg"] == hashlib.sha256(file.read_bytes()).hexdigest()
+        points = gpd.read_file(file, layer="collect_points")
+        kept = []
+        for q in sorted(points.itertuples(), key=lambda q: (m.k.natural_key(q.row_id), q.s_m)):
+            if q.geometry.distance(valleys) > 15 and all(q.geometry.distance(g) > 15 for g in kept):
+                kept.append(q.geometry)
+        group = page.split(f'id="plan-{p["family"]}"', 1)[1].split("</g>", 1)[0]
+        assert group.count('class="collect"') == len(kept) == p["collect_points"]
+    assert ("show-collect" in page) == any(p["collect_points"] for p in s["plans"])
     assert "Low points to check" in page and "A zero count does not rule out ponding." in page
     assert any(p.get("low_points") for p in s["plans"])
     for p in s["plans"]:

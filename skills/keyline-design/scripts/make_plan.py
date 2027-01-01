@@ -448,6 +448,24 @@ def window_evidence(project, report):
             project.reasons.append(text)
 
 
+def steep_break_evidence(project, points):
+    """Point to chosen breaks whose valley floor above is steeper than the site's warning slope.
+
+    A hint for the field, not a judgement: it changes neither the choice nor the order.
+    """
+    chosen = project.config["decisions"].get("keypoints", {}).get("value", [])
+    limit = project.config["landform"]["warning_slope_pct"]["value"]
+    for p in points[points.id.isin(chosen)].itertuples():
+        above = p.gradient_above_pct
+        if not above > limit:    # NaN: the slope window did not fit
+            continue
+        digits = 2 if round(above, 1) == limit else 1
+        project.warnings.append(
+            f"{p.id}: this break lies on unusually steep ground. The valley floor falls {above:.{digits}f}% "
+            f"above it, more than the {limit:g}% warning slope, and {p.gradient_below_pct:.1f}% below it. "
+            "Look at it in the field before you use it. This is a hint, not a sign that the point is wrong.")
+
+
 def choose_keypoints(project, expert, profiles=()):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
@@ -630,7 +648,8 @@ def draw(project, a, family, rule, style):
         water = water_check(project, f"plans/{name}")
     names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
     checks = {f: s["file_sha256"][f] for f in names}
-    for f in ["guidelines.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
+    # Step 07 writes metrics.gpkg with the collect points that the map shows.
+    for f in ["guidelines.gpkg", "metrics.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
         checks[f] = hashlib.sha256((project.folder / "plans" / name / f).read_bytes()).hexdigest()
     trimmed = (s.get("local") or {}).get("trimming", [])
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
@@ -1196,6 +1215,7 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
         project.run("find_keypoints")
         if "keypoints" not in expert:
             window_evidence(project, profiles)
+        steep_break_evidence(project, project.layer("base/keypoint.gpkg", "keypoint_candidates"))
         project.run("draw_guidelines", allowed=(3,), log="draw_guidelines-candidates")
         choose_directions(project, expert)
         project.write()
@@ -1244,6 +1264,9 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
     summary = dict(name=a["name"], sketch=sketch, planner=planner, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
                    low_check=dict(window_m=float(k.value(project.config, "metrics.window_m")), min_pct=LEVEL_PCT),
+                   collect_check=dict(window_m=float(k.value(project.config, "metrics.window_m")),
+                                      deadband_pct=float(k.value(project.config, "metrics.deadband_percent")),
+                                      gap_m=plan_report.COLLECT_GAP_M),
                    limits_changed=any(k.startswith("metrics.") for k in project.fixed),
                    reasons=project.reasons, attempts=attempts(results, plans), plans=plans,
                    recommended=choice, recommendation=text)
