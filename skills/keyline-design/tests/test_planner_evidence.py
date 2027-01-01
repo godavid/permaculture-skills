@@ -47,6 +47,35 @@ def test_window_gap_does_not_imply_agreement(tmp_path):
     assert not project.reasons and "missing heights" in project.warnings[0]
 
 
+@pytest.mark.parametrize("area", [12500., None])
+def test_drainage_follows_the_selected_automatic_point(tmp_path, area):
+    project = evidence(tmp_path, 100., 100.5, 85.)
+    points = project.layer("", "keypoint_candidates")
+    points.loc[points.id == "V1-A1", "on_workable_area"] = 0
+    profile = dict(valley_id="V1", A=[dict(id="V1-A1", contributing_area_m2=6000.),
+                                      dict(id="V1-A2", contributing_area_m2=area)])
+    m.choose_keypoints(project, {}, [profile])
+    assert project.config["decisions"]["keypoints"]["value"] == ["V1-A2"]
+    text = " ".join(project.reasons)
+    assert "6,000" not in text
+    if area is None:
+        assert "m²" not in text
+    else:
+        assert "12,500 m² (1.25 ha) at V1-A2" in text
+        assert "modelled" in text and "edges" in text
+
+
+def test_profile_limit_explains_missing_automatic_point_once(tmp_path):
+    project = evidence(tmp_path, 100., 99.)
+    valleys = project.layer("", "valley_main_lines")
+    valleys.loc[1] = ["V2", 20000., 180., Point(2, 1)]
+    limit = "the 180 m profile is too short for two full gradient windows of 100 m each (200 m needed)"
+    m.choose_keypoints(project, {}, [dict(valley_id="V2", A_window_limit=limit)])
+    assert project.config["decisions"]["keypoints"]["value"] == ["V1-A1"]
+    text = " ".join(project.reasons)
+    assert text.count(limit) == 1 and "no clear flattening" not in text
+
+
 def test_show_weak_agreement_at_a_confluence(tmp_path):
     project = evidence(tmp_path, 100., 97.75)
     m.choose_keypoints(project, {})

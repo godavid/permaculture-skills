@@ -116,6 +116,15 @@ another CRS; it is reprojected and written to `project.boundary`).
   point and is **not** a keypoint. Read the flags `at_mouth`, `confluence`, `on_workable_area`,
   `in_excluded_strip`. `significant` = 1 means r is low enough and the drop in gradient (`drop_pct`) is at least
   the noise floor of the profile (`noise_floor_pct`). Walk the candidates on site.
+- `A_window_limit` distinguishes too few or missing heights from a profile too short for two full
+  gradient windows. The profile includes the uphill extension. Both windows must fit at a sampled
+  point. The report says when the spacing misses every such point. Even an exact fit at a sample
+  does not establish a local minimum. The automatic plan separately requires a 150 m valley line.
+- Each A point in `03-keypoints.json` gives `contributing_area_m2` from its step 02 drainage cell,
+  including the cell itself. The automatic plan reports the selected point in m² and ha. The area
+  can extend beyond the property. Survey edges and gaps can cut it short. A null value means
+  there is no unambiguous routed cell to report, for example on the uphill extension, at a cell
+  boundary, at the mouth or next to missing data. No area is interpolated.
 - For a usable A candidate, `A_windows` in the valley report gives the first usable station `s_m`
   at 0.8 and 1.2 times the gradient window. Both checks repeat the noise and spacing tests.
   The mouth exclusion is the larger of the configured distance and the trial window. A null

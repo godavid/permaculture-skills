@@ -440,7 +440,7 @@ def window_evidence(project, report):
             project.reasons.append(text)
 
 
-def choose_keypoints(project, expert):
+def choose_keypoints(project, expert, profiles=()):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
     if "keypoints" in expert:
@@ -448,11 +448,17 @@ def choose_keypoints(project, expert):
         project.reasons.append("Keypoints set by the expert: " + ", ".join(chosen) + ".")
     else:
         chosen = []
+        by_valley = {v["valley_id"]: v for v in profiles}
+        areas = []
         for valley in valleys.sort_values("catchment_m2", ascending=False).itertuples():
             mine = points[(points.valley_id == valley.id) & (points.type_name == "A")]
             good = mine[(mine.significant == 1) & (mine.at_mouth == 0) & (mine.on_workable_area == 1)]
-            if valley.length_m < MIN_VALLEY_M:
-                project.reasons.append(f"{valley.id}: {valley.length_m:.0f} m long, too short for its own keyline.")
+            profile = by_valley.get(valley.id, {})
+            if good.empty and profile.get("A_window_limit"):
+                project.reasons.append(f"{valley.id}: {profile['A_window_limit']}. No profile keypoint was chosen.")
+            elif valley.length_m < MIN_VALLEY_M:
+                project.reasons.append(f"{valley.id}: the {valley.length_m:g} m valley line is below the "
+                                       f"{MIN_VALLEY_M:g} m minimum for its own keyline.")
             elif good.empty:
                 project.reasons.append(f"{valley.id}: no clear flattening on workable ground, so no keypoint.")
             else:
@@ -462,6 +468,15 @@ def choose_keypoints(project, expert):
                     f"{valley.id}: keypoint {p.id} at {p.z_m:.1f} m. It is the first place below the valley head "
                     f"where the valley floor clearly flattens, from {p.gradient_above_pct:.1f}% to "
                     f"{p.gradient_below_pct:.1f}%.")
+                area = next((a.get("contributing_area_m2") for a in profile.get("A", []) if a["id"] == p.id), None)
+                if area is not None and math.isfinite(area) and area > 0:
+                    size = f"{area:,.0f} m²" if area >= 1 else "less than 1 m²"
+                    ha = f"{area / 1e4:,.2f} ha" if area >= 100 else "less than 0.01 ha"
+                    areas.append(f"{size} ({ha}) at {p.id}")
+        if areas:
+            project.reasons.append("The modelled area draining to the keypoint cell is " + ", ".join(areas) + ". "
+                                   "It includes the cell itself and can extend beyond the property. "
+                                   "Survey edges and gaps can cut off upstream land.")
     if chosen:
         project.decide("keypoints", chosen)
         keypoint_evidence(project, points, chosen)
@@ -1052,11 +1067,12 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.run("find_keypoints", allowed=(0, 3))
     results, plans, choice, text = [], [], None, ""
     if not sketch:
-        choose_keypoints(project, expert)
+        profiles = json.loads((out / "base/report/03-keypoints.json").read_text(encoding="utf-8"))
+        choose_keypoints(project, expert, profiles["valleys"])
         project.write()
         project.run("find_keypoints")
         if "keypoints" not in expert:
-            window_evidence(project, json.loads((out / "base/report/03-keypoints.json").read_text(encoding="utf-8")))
+            window_evidence(project, profiles)
         project.run("draw_guidelines", allowed=(3,), log="draw_guidelines-candidates")
         choose_directions(project, expert)
         project.write()
