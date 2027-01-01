@@ -106,6 +106,8 @@ SCHEMA = {
                                          "rank": "int", "z_m": "float", "s_m": "float",
                                          "gradient_above_pct": "float",
                                          "gradient_below_pct": "float", "ratio_r": "float",
+                                         "drop_pct": "float", "noise_floor_pct": "float",
+                                         "significant": "bool",
                                          "R_ridge": "float", "R_shoulder": "float",
                                          "contour_interval_m": "float", "strength": "str",
                                          "remark": "str", "confluence": "bool",
@@ -199,7 +201,7 @@ SCHEMA = {
     "stakeout": {
         "stake_points": ("Point", {"line_id": "str", "seq_no": "int", "x": "float", "y": "float",
                                  "z_dem_m": "float", "z_plan_m": "float", "type_name": "str",
-                                 "verification": "str"}),
+                                 "verification": "str", "chainage_m": "float"}),
         "baselines": ("LineString", {"block_id": "str", "direction_deg": "float",
                                        "length_m": "float"}),
         "field_deviations": ("Point", {"line_id": "str", "seq_no": "int",
@@ -1359,6 +1361,12 @@ def trim_row_ends(piece, turn_area, min_length, tolerance=0.0):
         return piece, []
     return (shapely.ops.substring(piece, down, L - down),
             [shapely.ops.substring(piece, 0.0, down), shapely.ops.substring(piece, L - down, L)])
+
+
+def simple_open_line(g):
+    """A single continuous path with distinct ends and unambiguous stations."""
+    return (isinstance(g, shapely.LineString) and not g.is_empty and g.is_valid
+            and not g.is_closed and g.is_simple and 0 < g.length < math.inf)
 
 
 def line_pieces(g):
@@ -2902,6 +2910,19 @@ def percent(v, notes_map=2):
     return s if s == "–" else s + "%"
 
 
+def update_layer_hash(h, name, df):
+    """Add the same fields and geometry for a layer on disk or a retained frame."""
+    h.update(f"\x00{name}\x00".encode())
+    geom = df.geometry if hasattr(df, "geometry") and "geometry" in df else None
+    for c in sorted(c for c in df.columns if c != "geometry"):
+        h.update(f"\x01{c}\x01".encode())
+        h.update(json.dumps([_json_ready(x) for x in df[c].tolist()], ensure_ascii=False,
+                            default=str).encode())
+    if geom is not None:
+        for g in geom:
+            h.update(b"\x02" + (shapely.to_wkb(g) if g is not None else b""))
+
+
 def file_hash(route):
     """SHA-256 of the content of an input.
 
@@ -2924,17 +2945,7 @@ def file_hash(route):
             return None
         layers = [layer_name]
     for r in layers:
-        df = pyogrio.read_dataframe(f, layer=r)
-        h.update(f"\x00{r}\x00".encode())
-        geom = df.geometry if hasattr(df, "geometry") and "geometry" in df else None
-        column_names = sorted(c for c in df.columns if c != "geometry")
-        for c in column_names:
-            h.update(f"\x01{c}\x01".encode())
-            h.update(json.dumps([_json_ready(x) for x in df[c].tolist()], ensure_ascii=False,
-                                default=str).encode())
-        if geom is not None:
-            for g in geom:
-                h.update(b"\x02" + (shapely.to_wkb(g) if g is not None else b""))
+        update_layer_hash(h, r, pyogrio.read_dataframe(f, layer=r))
     return h.hexdigest()
 
 

@@ -38,6 +38,21 @@ def fingerprint(p):
             for f in p.path_of.output_dir.rglob("*") if f.is_file()}
 
 
+def test_spacing_at_the_machine_limit_allows_roundoff_only(project, monkeypatch):
+    p = inputs(project)
+    write_config(p, {"equipment.max_width_m": 3.6})
+    # Stop as soon as the gate lets a drawing begin. 4.1 - 0.5 is just below 3.6.
+    seen = []
+    def reached_drawing(cfg, quiet):
+        seen.append(k.value(cfg, "pattern.row_spacing_m"))
+        return k.CODE_CONDITION_FAILED
+    monkeypatch.setattr(v.draw_guidelines, "run_it", reached_drawing)
+    for width, code in ((4.1, k.CODE_CONDITION_FAILED), (4.099, k.CODE_BAD_INPUT)):
+        assert run_it(p, "draw_variant", "--target", f"gap-{width}", "--tree-spacing", 4,
+                      "--row-spacing", width) == code
+    assert seen == [4.1]
+
+
 def test_redraw_and_control(project):
     p = inputs(project)
     original = fingerprint(p)
@@ -134,6 +149,94 @@ def test_local_edge_also_trims_the_rip_and_restations():
         for v in s["l1_end"]:
             assert LineString(v).length == pytest.approx(10.)
             assert LineString(v).distance(place.boundary) >= 3.
+
+
+def test_local_repair_clips_a_narrow_bite_between_samples(monkeypatch):
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=True, turn_area=10., tolerance=.5)
+    g = LineString([(x, 10) for x in range(10, 211, 2)])
+    place = box(0, 0, 220, 20).difference(box(101.25, 9, 101.5, 21))
+    old_ends = [[(10, 10), (9, 10)], [(210, 10), (211, 10)]]
+    row = dict(id="A", geom=g, rip=[(10., 180.)], l1_end=old_ends, turn_area_conflict=True)
+    log = {"smoothing": [], "new_turn_area": True, "offset": True}
+    monkeypatch.setattr(fix_locally, "push_aside", lambda *_: pytest.fail("An uncovered row must not shift"))
+    new, cuts = fix_locally.repair([row], place, p, draw_bundles._cut_ends, draw_bundles.cut_curve, log)
+    left, right = new
+    a, b = left["geom"], right["geom"]
+    assert a.coords[0] == g.coords[0] and b.coords[-1] == g.coords[-1]
+    assert left["l1_end"][0] == old_ends[0] and right["l1_end"][1] == old_ends[1]
+    assert all("turn_area_conflict" not in s for s in new)
+    for h in (a, b, LineString(left["l1_end"][1]), LineString(right["l1_end"][0])):
+        assert place.covers(h) and h.distance(place.boundary) >= p.machine_width / 2
+    for turn in (left["l1_end"][1], right["l1_end"][0]):
+        assert LineString(turn).length == pytest.approx(p.turn_area)
+    assert left["rip"][0] == pytest.approx((10., a.length))
+    assert right["rip"][0] == pytest.approx((0., 180. - (g.length - b.length)))
+    assert [end["s_m"] for end in log["new_ends"]] == pytest.approx([a.length, g.length - b.length])
+    (source, reason, removed), = cuts
+    assert source is row and reason == "workable_edge"
+    assert removed.coords[0] == a.coords[-1] and removed.coords[-1] == b.coords[0]
+    assert a.length + removed.length + b.length == pytest.approx(g.length)
+    assert log["trimming"] == [{"original_id": "A", "length_m": removed.length}]
+
+    # Only the left piece becomes too short once its new headland is reserved.
+    p.min_row = 80.
+    new, cuts = fix_locally.repair([row], place, p, draw_bundles._cut_ends, draw_bundles.cut_curve, log)
+    assert len(new) == 1 and new[0]["geom"].equals(b)
+    assert len(cuts) == 1 and cuts[0][2].length == pytest.approx(g.length - b.length)
+
+
+def test_local_repair_never_extends_a_headland_across_an_exterior_piece():
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=False, turn_area=10.)
+    g = LineString([(-80, 10), (200, 10)])
+    place = box(0, 0, 210, 20).difference(box(50, 0, 105, 21))
+    row = dict(id="B", geom=g, l1_end=[[(-80, 10), (-81, 10)], None], turn_area_conflict=True)
+    new, cuts = fix_locally.repair([row], place, p, draw_bundles._cut_ends, draw_bundles.cut_curve,
+                                  {"smoothing": []})
+    assert len(new) == len(cuts) == 2
+    assert all(place.covers(s["geom"]) and s["turn_area_conflict"] for s in new)
+    assert new[0]["l1_end"][0] is None
+    assert sum(s["geom"].length for s in new) + sum(h.length for _, _, h in cuts) == pytest.approx(g.length)
+
+
+def test_local_repair_flags_a_turn_in_a_machine_tight_strip():
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=False, turn_area=10.)
+    g = LineString([(5, 10), (210, 10)])
+    place = box(0, 0, 220, 20).difference(box(0, 12, 25, 21)).difference(box(101.25, 9, 101.5, 21))
+    row = dict(id="B", geom=g, l1_end=[[(5, 10), (4, 10)], None])
+    left, right = fix_locally.repair([row], place, p, draw_bundles._cut_ends, draw_bundles.cut_curve,
+                                     {"smoothing": []})[0]
+    assert left["l1_end"][0] is None and left["turn_area_conflict"]
+    assert not right.get("turn_area_conflict")
+
+
+def test_local_repair_rechecks_turns_at_an_unchanged_end():
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=False, turn_area=10.)
+    place = box(0, 0, 220, 20).difference(box(14, 9, 15, 21)).difference(box(101.25, 9, 101.5, 21))
+    row = dict(id="B", geom=LineString([(20, 10), (210, 10)]), turn_area_conflict=True,
+               l1_end=[[(20, 10), (8, 10)], [(210, 10)]])
+    (left, right), _ = fix_locally.repair([row], place, p, draw_bundles._cut_ends, draw_bundles.cut_curve,
+                                          {"smoothing": [], "new_turn_area": True})
+    assert left["l1_end"][0] is None and left["turn_area_conflict"]
+    assert right["l1_end"][1] == [(210, 10)] and not right.get("turn_area_conflict")
+
+
+def test_local_repair_drops_a_wholly_exterior_row():
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=False)
+    row = dict(id="B", geom=LineString([(10, 40), (210, 40)]))
+    new, cuts = fix_locally.repair([row], box(0, 0, 220, 20), p, draw_bundles._cut_ends,
+                                   draw_bundles.cut_curve, {"smoothing": []})
+    assert new == [] and cuts == [(row, "workable_edge", row["geom"])]
+
+
+@pytest.mark.parametrize("points", [
+    [(10, 10), (90, 90), (10, 90), (90, 10)],
+    [(10, 10), (90, 90), (10, 90), (10, 10)],
+])
+def test_local_repair_rejects_crossed_or_closed_rows(points):
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=False)
+    with pytest.raises(ValueError, match="simple, open line"):
+        fix_locally.repair([dict(id="C", geom=LineString(points))], box(0, 0, 100, 100), p,
+                           draw_bundles._cut_ends, draw_bundles.cut_curve, {"smoothing": []})
 
 
 def test_local_shift_at_the_edge_is_limited():

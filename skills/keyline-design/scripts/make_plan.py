@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 
@@ -36,6 +38,7 @@ from scipy.ndimage import map_coordinates
 import shapely
 from shapely.ops import substring
 
+import common as k
 import fetch_terrain
 import plan_report
 
@@ -286,6 +289,8 @@ class Project:
         self.config = tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))
         self.config["decisions"] = {}
         self.reasons = []
+        self.warnings = []
+        self.checked_stakes = {}
         self.fixed = set()    # settings that the expert fixed
         # Plans are drawn on several threads. On macOS a process started while another thread is inside
         # GDAL can hang for ever in PROJ's fork handler, so only one of the two may happen at a time.
@@ -359,7 +364,6 @@ def choose_threshold(project, expert):
 def choose_keypoints(project, expert):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
-    limit = project.config["keypoint"]["a_significant_r_max"]["value"]
     if "keypoints" in expert:
         chosen = list(expert["keypoints"])
         project.reasons.append("Keypoints set by the expert: " + ", ".join(chosen) + ".")
@@ -367,7 +371,7 @@ def choose_keypoints(project, expert):
         chosen = []
         for valley in valleys.sort_values("catchment_m2", ascending=False).itertuples():
             mine = points[(points.valley_id == valley.id) & (points.type_name == "A")]
-            good = mine[(mine.ratio_r <= limit) & (mine.at_mouth == 0) & (mine.on_workable_area == 1)]
+            good = mine[(mine.significant == 1) & (mine.at_mouth == 0) & (mine.on_workable_area == 1)]
             if valley.length_m < MIN_VALLEY_M:
                 project.reasons.append(f"{valley.id}: {valley.length_m:.0f} m long, too short for its own keyline.")
             elif good.empty:
@@ -403,11 +407,35 @@ def choose_directions(project, expert):
         "valley_shape": "The keyline on the map ends where its own valley ends.",
         "shared": "The keyline on the map runs on across the neighbouring valleys at the same height."}.get(length))
     lines = project.layer("base/guidelines.gpkg", "start_lines")
+    if lines.empty:
+        raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     lines = lines[(lines.type_name != "keyline") | (lines.variant == length)]
     keys = lines[lines.type_name == "keyline"]
     use = keys if len(keys) else lines
-    proposed = {r.id: r.proposed_direction for r in use.itertuples()}
-    proposed.update(expert.get("guideline_directions", {}))
+    # The keypoint can still seed a bundle even when its contour closes on itself.
+    # A single unusable automatic guide would prevent staking every other guide.
+    fixed = set(expert.get("keypoints", []))
+    manual = expert.get("guideline_directions", {})
+    proposed, unfit = {}, {}
+    for r in use.itertuples():
+        if r.source_id in fixed or r.id in manual or k.simple_open_line(r.geometry):
+            proposed[r.id] = r.proposed_direction
+        else:
+            unfit[r.id] = r.proposed_direction
+    proposed.update(manual)
+    if unfit:
+        names = ", ".join(unfit)
+        if proposed:
+            message = f"Skipped {names} for stake-out. Each guide needs a single open line without self-intersections."
+        else:
+            # A below-ridge line does not go through the selected point. Do not substitute
+            # unrelated contours for a keyline. Step 09 will refuse these lines.
+            proposed = unfit
+            message = f"None of the selected guides can be staked. The map shows {names} for orientation only."
+        project.reasons.append(message)
+        project.warnings.append(message)
+    if not proposed:
+        raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     project.decide("guideline_directions", proposed,
                    "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
                    "another level line adds the most row length. Every row is then measured, so the direction of the "
@@ -436,11 +464,20 @@ STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smoo
           "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
 
 
+def bundle_gap(width, spacing, tolerance):
+    """Clamp the preferred gap to the drawing limits for this spacing."""
+    if (isinstance(tolerance, bool) or not isinstance(tolerance, (float, int))
+            or not math.isfinite(tolerance) or tolerance < 0):
+        raise SiteError("metrics.row_spacing_tol_m must be a finite, non-negative number.")
+    preferred = max(width + 0.5, spacing / 2)
+    # The drawer rejects impossible spacings per plan. The wider plan may still fit.
+    return max(width, min(preferred, spacing - tolerance))
+
+
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
-    changes = {**rule, **STYLES[style][0],
-               # Rows of different bundles may close up to half a row spacing, never below the machine's width.
-               "bundle__wedge_min_spacing_m": max(a["width"] + 0.5, spacing / 2)}
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    changes = {**rule, **STYLES[style][0], "bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance)}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -463,8 +500,12 @@ def draw(project, a, family, rule, style):
     with project.gdal:
         rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
         water = water_check(project, f"plans/{name}")
+    names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
+    checks = {f: s["file_sha256"][f] for f in names}
+    if water["risk_share"]:
+        checks["no-rip.gpkg"] = hashlib.sha256((project.folder / "plans" / name / "no-rip.gpkg").read_bytes()).hexdigest()
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
-                config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"],
+                config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
                 spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
                 median_m=float(rows.length.median()), min_radius_m=min_radius(s["curve"]),
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
@@ -552,6 +593,34 @@ def water_check(project, folder):
                 to_valley_m=float(length[pieces.to_valley].sum()), risk_share=float(length[pieces.risky].sum() / length.sum()))
 
 
+def layout_checks(project, plan):
+    """Measure the retained rows together, including gaps across bundle boundaries."""
+    pattern = f"plans/{plan['id']}/pattern.gpkg"
+    rows = project.layer(pattern, "rows")
+    guides = project.layer(pattern, "guideline_lines")
+    excluded = project.layer("base/landform.gpkg", "excluded_areas")
+    spacing = plan["spacing_m"]
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    lines = list(rows.geometry)
+    distances = k.minimal_dists(lines, 2 * spacing)
+    gaps = k.row_spacing_points(lines, spacing, obstacle=excluded.geometry.union_all() if len(excluded) else None)
+    checks = [k.row_spacing_row(d, spacing, tolerance) for d in gaps]
+    lengths = rows.geometry.length
+
+    def share(key):
+        return float(np.average([c[key] for c in checks], weights=lengths))
+
+    selected = [p for name in ("keypoints", "guide_points")
+                for p in project.config["decisions"].get(name, {}).get("value", [])]
+    sources = rows.block_id.map(guides.set_index("id").source)
+    used = [p for p in selected if (sources == f"keyline {p}").any()]
+    return dict(tolerance_m=tolerance, closest_m=min((float(d) for d in distances if math.isfinite(d)), default=None),
+                on_target_share=share("good_ratio"), unmeasured_share=share("unmeasured_ratio"),
+                too_close_share=share("tight_ratio"), too_wide_share=share("wide_ratio"),
+                from_guides_m=float(lengths[sources.isin([f"keyline {p}" for p in used])].sum()),
+                used_points=used, unused_points=[p for p in selected if p not in used])
+
+
 def draw_all(project, a, workers):
     """Two styles for every family first; the smoother ones only where none passed."""
     (project.folder / "config").mkdir(exist_ok=True)
@@ -585,10 +654,10 @@ def recommend(plans):
     """Long rows only where the water allows them; otherwise the rows that were cut for the water."""
     passing = {p["family"]: p for p in plans if p["ok"]}
     if not passing:
-        return None, "No plan passed every check. Treat all of them as drafts and look at the listed problems."
+        return None, "No plan passed the row checks. Treat all of them as drafts and look at the listed problems."
     long, water = passing.get("long"), passing.get("water")
     pick = min(passing.values(), key=lambda p: p["risk_share"])
-    text = "It has the smallest share of risky row length among the plans that passed every check."
+    text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if long and long["risk_share"] <= MAX_RISK and not (
             water and water["risk_share"] < long["risk_share"] and water["length_m"] >= 0.95 * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
@@ -598,7 +667,7 @@ def recommend(plans):
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
         pick = min(passing.values(), key=lambda p: p["risk_share"])
-        text = "It has the smallest share of risky row length among the plans that passed every check."
+        text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
@@ -669,12 +738,14 @@ def make(site_file, out, workers, terrain_source="auto"):
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
                            knowledge_base="references", decision_log_dir=".").items():
         project.set(f"project.{key}", value)
+    settings = expert.get("settings", {})
+    tolerance = settings.get("metrics.row_spacing_tol_m", project.config["metrics"]["row_spacing_tol_m"]["value"])
     for key, value in {"pattern.row_spacing_m": a["spacing"], "equipment.max_width_m": a["width"],
                        "equipment.min_turning_radius_m": a["radius"],
                        "bundle.separate_tree_row_and_rip": True, "bundle.water_rule_flag_only": True,
                        "bundle.no_headland_beside_foreign_row": True,
                        "bundle.foreign_spacing_in_bundle_build": True,
-                       "bundle.wedge_min_spacing_m": max(a["width"] + 0.5, a["spacing"] / 2)}.items():
+                       "bundle.wedge_min_spacing_m": bundle_gap(a["width"], a["spacing"], tolerance)}.items():
         project.set(key, value)
     if sketch:
         grid = 10.0
@@ -685,7 +756,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "keypoint.gradient_window_m": 150.0, "keypoint.profile_step_m": grid,
                            "keypoint.contour_intervals_m": [2.0, 5.0, 10.0]}.items():
             project.set(key, value)
-    for key, value in (expert.get("settings") or {}).items():
+    for key, value in settings.items():
         section, _, name = key.partition(".")
         old = project.config.get(section, {}).get(name, {}).get("value")
         project.set(key, value)
@@ -700,13 +771,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.run("prepare_terrain", allowed=(0, 2) if sketch else (0,))
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
     prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
-    # The step's own warnings about the strip outside the land say one thing; say it once and plainly.
-    warnings = [*unused, *(w for w in prepared["warning"]
-                                     if not any(x in w for x in ("outer strip", "outside", "Inner cells")))]
-    beyond, wanted = prepared["dem"]["real_buffer_m"], project.config["dem"]["buffer_m"]["value"]
-    if beyond < wanted:
-        warnings.append(f"The terrain data end {beyond:.0f} m beyond the land. Water that comes from further up is not seen "
-                        "here. Walk the upper edge in heavy rain.")
+    # The grid edge, gaps in the survey and incomplete slope windows are different checks.
+    warnings = [*unused, *prepared["warning"]]
     if prepared["coverage_share"] < 0.995:
         warnings.insert(0, f"The terrain data cover only {prepared['coverage_share']:.0%} of the land. White areas on the map are "
                            "unknown, not flat.")
@@ -720,7 +786,7 @@ def make(site_file, out, workers, terrain_source="auto"):
         project.run("draw_guidelines", allowed=(3,), log="draw_guidelines-candidates")
         choose_directions(project, expert)
         project.write()
-        project.run("draw_guidelines", allowed=(0, 2))
+        project.run("draw_guidelines")
         print("4/5 drawing and measuring plans", flush=True)
         results = draw_all(project, a, workers)
         plans = best(results)
@@ -731,10 +797,12 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
+            plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:
                 warnings.append(f"No stake-out table for {plan['title']}: {plan['stakes_error'].splitlines()[-1]}")
+    warnings.extend(project.warnings)
     print("5/5 map and files", flush=True)
     summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
@@ -742,8 +810,45 @@ def make(site_file, out, workers, terrain_source="auto"):
                    reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
     (out / NOTE).write_text("# Choices and reasons\n\n" + "\n".join(f"- {r}" for r in project.reasons) + "\n",
                             encoding="utf-8")
-    plan_report.write(project, summary)
+    with tempfile.TemporaryDirectory(dir=out) as snapshot:
+        for plan in plans:
+            copy_drawing(project.folder / "plans", plan, Path(snapshot).resolve())
+        plan_report.write(project, summary, Path(snapshot).resolve())
     return summary
+
+
+def copy_drawing(source, plan, destination):
+    """Check the very copies used for all exports, including the tree coordinates and the map."""
+    folder = destination / plan["id"]
+    folder.mkdir(parents=True)
+    for name, digest in plan["file_sha256"].items():
+        path = folder / name
+        try:
+            shutil.copyfile(source / plan["id"] / name, path)
+        except OSError as error:
+            raise SiteError(f"Cannot copy {plan['id']}/{name} for export: {error}") from error
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SiteError(f"{plan['id']}/{name} changed after measurement. Run the design again before exporting.")
+
+
+def verify_stakes(folder, cfg):
+    """Keep the checked data for export. Working files can change while other plans run."""
+    try:
+        report = json.loads((folder / "report/09-stakeout.json").read_text(encoding="utf-8"))
+        expected = report["summary"]["stakeout_sha256"]
+        csv = (folder / "stakeout-stake_points.csv").read_bytes()
+        gpkg = folder / "stakeout.gpkg"
+        points = pyogrio.read_dataframe(gpkg, layer="stake_points")
+        digest = hashlib.sha256()
+        k.update_layer_hash(digest, "stake_points", points)
+        if (report["code"] == 0 and not report["guidelines_only"] and report["summary"]["stake_count"] == len(points) > 0
+                and expected["csv"] == hashlib.sha256(csv).hexdigest()
+                and k.crs_error(cfg, points.crs, "stake_points") is None
+                and expected["stake_points"] == digest.hexdigest()):
+            return csv, points
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
+        raise SiteError("The stake-out files are incomplete or unreadable.") from error
+    raise SiteError("The stake-out files are incomplete or differ from the checked files.")
 
 
 def stakes(project, a, plan):
@@ -754,8 +859,13 @@ def stakes(project, a, plan):
     try:
         # stake_out only trusts terrain that was prepared for this very output folder.
         project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
-        project.run("stake_out", allowed=(0, 2), config=config, log=f"stakes-{plan['id']}")
+        project.run("stake_out", config=config, log=f"stakes-{plan['id']}")
+        csv, points = verify_stakes(project.folder / "plans" / plan["id"], project.config)
+        project.checked_stakes[plan["id"]] = (csv, points)
+        plan["stake_count"] = len(points)
+        plan["stakes_ok"] = True
     except SiteError as error:
+        plan["stakes_ok"] = False
         plan["stakes_error"] = str(error)
 
 

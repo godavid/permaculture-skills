@@ -30,6 +30,23 @@
 | `rip_between_rows_m` | Also plan plough passes between the rows, this far apart | no passes between rows |
 | `expert` | Fixed professional choices, see below | chosen by rule |
 
+## Check the terrain before relying on a row
+
+A small cell size in a file does not establish survey accuracy. The preparation report in
+`base/report/01-prepare.json` includes two experimental checks. Neither changes elevations or rules out a site.
+
+- `source_spikes` looks for isolated peaks and pits before averaging. A cell must lie beyond all eight neighbours
+  by more than 0.5 m and more than twice their range. The whole window must be valid and inside the land.
+  The planner checks the imported `data/dem.tif`. Reprojection during import may already have reduced a spike.
+  Check the largest step against the source survey. A real bank or hole can also cause it.
+- `working_grid_repeats` checks for blocks of identical heights before smoothing. It needs at least 100 adjacent
+  pairs in each direction. In both directions at least 80% must match and at least three lines must show three
+  changes and three distinct heights. Rounding can also cause repeats. Interpolation can hide them.
+
+A null spike result or null `possible_upsampling` means too few data to check. Look at `raster/coverage.tif` for
+gaps near rows. Elevations can be missing well before the edge of the grid. Even a cell with a height may lack
+the surrounding measurements needed for a reliable slope.
+
 ## `expert`
 
 ```json
@@ -55,3 +72,22 @@ fix what you want to change and run into a new folder. To move rows, change the 
 `bundle.*` settings. If the rows wave too much for the machine, set `bundle.straightness_m`: waves of this many metres
 are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. They then fall more
 steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
+
+### Read the gaps in a finished plan
+
+`row_spacing_m` is the target inside a group of parallel rows. At the edge of a group, rows from different contours can
+come closer. The automatic minimum there is the larger of half the target and machine width plus 0.5 m, capped at
+the target minus the spacing tolerance. The gap must still fit the machine. To require at least 24.5 m between
+groups at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
+Check the result again. Fewer rows may fit.
+
+The comparison and each plan's `layout` in `result/plan.json` measure all retained rows together. A sample counts
+as within target if at least one side faces another row and every measured side is within tolerance. A narrow side
+takes precedence over a wide one. Gaps above the target that cross over 0.5 m of excluded ground are ignored.
+Shares use all row length, including
+places with no measured side. The separate minimum distance includes row tips and excluded ground. It is empty if
+there is no pair within twice the target.
+
+`used_points` lists the chosen keypoints or guide points whose groups kept at least one row. `from_guides_m` sums
+the rows of those groups, including offsets. A line on the map through a point is a guide. A group can lose every
+row during fitting, in which case the point is in `unused_points`.
