@@ -25,6 +25,7 @@ import sys
 
 import pyogrio
 import rasterio
+import shapely
 
 import simulate
 
@@ -146,6 +147,7 @@ def fit_grid(task):
             simulate.water_grid({"terrain": dict(terrain, merging=1)})
         except ValueError:
             raise original from None
+        placement_error = None
         for size in (n, n - 1):
             for y in range(size):
                 for x in range(size):
@@ -158,11 +160,23 @@ def fit_grid(task):
                         continue
                     if grid.is_inside.sum() > 2 * MAX_CELLS:
                         continue
+                    # A complete rim is not enough. A tree near the edge can land
+                    # in a block whose centre is outside the field after a shift.
+                    forbidden = shapely.union_all([simulate.layer_name(v, grid.crs) for v in terrain.get("exclude", [])])
+                    try:
+                        for p in task["plans"]:
+                            for width in sorted({s["width_m"] for s in task["states"].values()}):
+                                simulate.pattern(grid, p, forbidden, None, width)
+                    except ValueError as exc:
+                        placement_error = exc
+                        continue
                     task["terrain"] = candidate
                     return (f"The original {n} × {n} grid blocks did not fit the elevation data. All plans use "
-                            f"{size} × {size} blocks with an offset of {x} columns and {y} rows. "
+                            f"{size} × {size} blocks with the offset (columns, rows) set to ({x}, {y}). "
                             "The original elevation cells and their drainage rim passed the coverage check. "
                             "A different grid can change the result.")
+        if placement_error is not None:
+            raise placement_error from None
         raise
 
 

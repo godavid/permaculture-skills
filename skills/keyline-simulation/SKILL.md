@@ -34,7 +34,8 @@ check infiltration in the field before using it to choose a layout.
 
 If grouping the elevation cells would leave gaps at the drainage rim, the comparison can try a different
 alignment, then one finer grid. It does this only for groups of 2, 3 or 4 cells per side and only after the
-ungrouped grid passes the coverage check. All plans share one grid, selected before the storm runs.
+ungrouped grid passes the coverage check. An alternative grid must also fit the tree positions and
+ripped strips of every plan. All plans share one grid, selected before the storm runs.
 Mention any change recorded in `rain.md`. A small difference can depend on the grid.
 
 Tell the user:
