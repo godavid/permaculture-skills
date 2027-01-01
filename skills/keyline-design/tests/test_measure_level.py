@@ -248,6 +248,30 @@ def test_bad_input_is_code_1(project, capsys):
     assert not (folder / "result" / "long-level.csv").exists()
 
 
+def test_graded_plan_is_measured_with_the_skew_of_its_drawing(project, capsys):
+    # make_plan gives the skew of its own trial to the drawing (--skew) and records it in the plan's entry of
+    # result/plan.json; config/<id>.toml keeps 0. With 0.2 % and the valley on x = 0 the intended line is
+    # z = level - 0.002 * x, which is y = 300 - x / 45 on this plane.
+    p = project("b")
+    write_valley_distance(p, lambda x, y: np.abs(x))
+    rows = {"K1": [LineString([(0, 300), (180, 296)])], "K2": [line(300, 0, 180)]}
+    folder = finished_plan(p, rows, level_m=LEVEL, skew_pct=0.2)
+    plan = plan_io.load(folder)
+    assert common.value(plan.config, "guidelines.skew_pct") == 0 and plan.info["skew_pct"] == 0.2
+    code, text, table, report = measure(folder, capsys)
+    assert code == 0
+    assert report["skew_pct"] == 0.2 and "skew 0.2 %" in text
+    # The row that follows its planned fall is within the tolerance; only the true contour is not.
+    assert float(table["K1-k0"]["max_dev_m"]) == pytest.approx(0.0, abs=1e-3)
+    assert float(table["K1-k0"]["within_tol_share"]) == 1.0
+    assert float(table["K2-k0"]["max_dev_m"]) == pytest.approx(0.36, abs=1e-3)
+    assert report["guide"]["rows_beyond_tolerance"] == 1
+    # The fall of this plan needs the valley distance too.
+    p.path_of.valley_distance_raster.unlink()
+    assert measure_level.main([str(folder)]) == 1
+    assert "valley-distance.tif" in capsys.readouterr().err
+
+
 def test_skew_reads_rasters_on_different_grids_at_the_points(project, capsys):
     p = project("b")
     write_valley_distance(p, lambda x, y: np.abs(x))

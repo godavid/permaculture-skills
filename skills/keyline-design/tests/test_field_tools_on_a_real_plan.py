@@ -165,7 +165,7 @@ def test_measure_level_finds_the_level_of_every_guide_row(run, tmp_path):
 
 # What plan_io and the tools read from result/plan.json.
 SUMMARY_KEYS = ("name", "sketch", "answers", "crs", "plans", "recommended")
-PLAN_KEYS = ("id", "family", "title", "ok", "config", "spacing_m", "tree_spacing_m", "file_sha256")
+PLAN_KEYS = ("id", "family", "title", "ok", "config", "spacing_m", "skew_pct", "tree_spacing_m", "file_sha256")
 
 
 def test_the_imitated_plan_folder_matches_the_real_one(run, project):

@@ -342,6 +342,32 @@ def test_control_characters_reach_no_output(project, capsys):
     code_1(lambda: plan_io.load(folder), "control character")
 
 
+def test_setting_is_the_value_the_plan_was_drawn_with(project):
+    p = project("a")
+    # The planner's own graded trial: the skew went to the drawing on the command line, not into the file.
+    plan = plan_io.load(finished_plan(p, [line(100)], skew_pct=0.2))
+    assert k.value(plan.config, "guidelines.skew_pct") == 0
+    assert plan.setting("guidelines.skew_pct") == 0.2
+    assert plan.setting("pattern.row_spacing_m") == plan.info["spacing_m"]
+    assert plan.setting("metrics.window_m") == k.value(plan.config, "metrics.window_m")    # any other key
+    # A skew that the expert fixed is in the configuration file and in the entry.
+    folder = finished_plan(p, [line(100)], settings={"guidelines.skew_pct": 0.5})
+    plan = plan_io.load(folder)
+    assert plan.info["skew_pct"] == 0.5 and plan.setting("guidelines.skew_pct") == 0.5
+    # The wide family is drawn with a wider spacing than its configuration file says.
+    plans = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))["plans"]
+    plans[0]["spacing_m"] = 33.0
+    del plans[0]["skew_pct"]    # an entry without the key: the configuration
+    edit_summary(folder, plans=plans)
+    plan = plan_io.load(folder)
+    assert plan.setting("pattern.row_spacing_m") == 33.0 != k.value(plan.config, "pattern.row_spacing_m")
+    assert plan.setting("guidelines.skew_pct") == 0.5
+    for bad in (-0.2, float("nan"), "0.2", True):
+        plans[0]["skew_pct"] = bad
+        edit_summary(folder, plans=plans)
+        code_1(lambda: plan_io.load(folder).setting("guidelines.skew_pct"), "skew_pct")
+
+
 def test_absurd_lengths_and_spacings_are_refused(project):
     p = project("a")
     folder = finished_plan(p, [line(100)])

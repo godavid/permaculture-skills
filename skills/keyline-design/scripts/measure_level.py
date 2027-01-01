@@ -15,10 +15,13 @@ plan, on any grid.
 Two kinds of row, never mixed:
   guide   a bundle row with k = 0. Departure = ground height − planned level, positive where the
           row lies above its level. The planned level is `level_m` of the
-          `pattern.gpkg|guideline_lines` record whose `id` is the row's `block_id`. With
-          `guidelines.skew_pct` above 0 the intended line falls: planned height = level_m −
-          skew · valley distance (`raster/valley-distance.tif`), so the row is compared on the
-          skewed surface. Both rasters are read at the sampling points. With
+          `pattern.gpkg|guideline_lines` record whose `id` is the row's `block_id`. With a skew
+          above 0 the intended line falls: planned height = level_m − skew · valley distance
+          (`raster/valley-distance.tif`), so the row is compared on the skewed surface. The skew
+          is the one the plan was drawn with (`plan_io.Plan.setting`): `skew_pct` of the plan in
+          `result/plan.json`, because the planner does not write the skew of its own graded trial
+          (`<family>-graded`) into the plan's configuration file. Both rasters are read at the
+          sampling points. With
           `bundle.straightness_m` above 0 no contour is intended: the rows are measured anyway and
           labelled "straightened on purpose".
   offset  every other row. It is not level by design. Departure = ground height − the row's own
@@ -42,8 +45,9 @@ not a level in the field: the vertical error of the model adds to every number.
 A plan that failed its checks is read too and marked DRAFT (`--draft` changes nothing here).
 Exit codes: 0 done, also when rows exceed the tolerance (the tool is informational only);
 1 bad input (an unreadable folder, plan or raster, a raster in another projection or not in metres,
-a guide row without a level, a missing valley distance for a skewed plan) or an output that cannot be
-written; 2 there is no plan to use (see plan_io).
+a guide row without a level, a missing valley distance for a skewed plan, a `--step` that is not above
+0, a `--tolerance` below 0) or an output that cannot be written; 2 there is no plan to use (see
+plan_io), and also a `--tolerance` or `--step` that is not a number.
 """
 from __future__ import annotations
 
@@ -153,7 +157,7 @@ def measure(a):
     tolerance = a.tolerance if a.tolerance is not None else float(common.value(plan.config, "guidelines.contour_tol_m"))
     if not (math.isfinite(tolerance) and tolerance >= 0):
         raise PlanError("The tolerance must be a length of 0 m or more.")
-    skew_pct = float(common.value(plan.config, "guidelines.skew_pct"))
+    skew_pct = float(plan.setting("guidelines.skew_pct"))    # not plan.config: see plan_io.DRAWN_WITH
     straightness = float(common.value(plan.config, "bundle.straightness_m"))
 
     raster = plan.folder / "raster"
@@ -166,11 +170,11 @@ def measure(a):
         if skew_pct > 0:
             distance_path = raster / "valley-distance.tif"
             if not distance_path.is_file():
-                raise PlanError(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), and the intended "
+                raise PlanError(f"The plan has a skew of {skew_pct:g} %, and the intended "
                                 f"fall needs the valley distance: {distance_path} does not exist.")
             distance = open_surface(distance_path, plan.config)
             if not np.isfinite(distance.z).any():
-                raise PlanError(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), but {distance_path} "
+                raise PlanError(f"The plan has a skew of {skew_pct:g} %, but {distance_path} "
                                 "holds no valley distance.")
 
     table, rows, groups = [], [], {"guide": [], "offset": []}

@@ -44,7 +44,7 @@ def record_files(folder, family="long"):
 
 
 def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_spacing_m=5.0, k=None,
-                  level_m=None, passes=(), do_not_rip=(), settings=None) -> Path:
+                  level_m=None, passes=(), do_not_rip=(), settings=None, skew_pct=None) -> Path:
     """Write one plan of a finished run into the folder of the `project` fixture.
 
     Input:
@@ -65,7 +65,11 @@ def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_s
       passes, do_not_rip: lines in local coordinates for `passes.gpkg|passes` and
         `no-rip.gpkg|do_not_rip`; empty means that the file is not written.
       settings: {"section.key": value} written into the plan's `config/<family>.toml`, the way
-        conftest.write_config changes a key.
+        conftest.write_config changes a key. The planner writes a setting there that the expert
+        fixed, a skew too, and the plan's entry then carries the same skew.
+      skew_pct: the skew of the planner's own graded trial: make_plan gives it to the drawing on
+        the command line, so it is in the plan's entry (`skew_pct`) only and the configuration
+        file keeps its own value. Default: the skew of the configuration.
     Output: the run folder (Path). The first passed plan becomes the recommended one.
     """
     folder = Path(p.root_dir)
@@ -124,7 +128,9 @@ def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_s
         "id": family, "family": family, "title": f"{family.capitalize()} rows", "ok": ok,
         "config": f"config/{family}.toml", "rows": len(records),
         "length_m": float(sum(g.length for g in geometries)),
-        "spacing_m": float(config["pattern"]["row_spacing_m"]["value"]), "tree_spacing_m": tree_spacing_m}]
+        "spacing_m": float(config["pattern"]["row_spacing_m"]["value"]),
+        "skew_pct": float(config["guidelines"]["skew_pct"]["value"] if skew_pct is None else skew_pct),
+        "tree_spacing_m": tree_spacing_m}]
     passed = [x["id"] for x in summary["plans"] if x["ok"]]
     if summary["recommended"] not in passed:
         summary["recommended"] = passed[0] if passed else None

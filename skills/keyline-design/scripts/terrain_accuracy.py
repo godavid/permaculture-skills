@@ -20,7 +20,8 @@ inference, with the assumptions written into the report.
      absolute accuracy is usually worse than the error between nearby cells, so this is an upper
      estimate. `--relative-accuracy` is defined as the difference error itself (RMSE of the height
      difference between two cells one window apart): it is used without sqrt(2), and here only.
-  3. Every gradient threshold of the plan's configuration against that noise: the ratio, "within
+  3. Every gradient threshold of the plan against that noise (the skew is the one the plan was drawn with,
+     `plan_io.Plan.setting`, also for the planner's own graded trial): the ratio, "within
      noise" when the ratio is below NOISE_FACTOR, and the window at which it would leave the noise.
      For the p90 and maximum limits also the effective design limits, the configured limit minus
      bundle.design_margin_pct, which draw_bundles cuts by.
@@ -124,17 +125,17 @@ def sideways(surface, lines, accuracy, spacing):
     return out
 
 
-def thresholds(config, noise_pct, difference_m):
-    """Every gradient threshold of the plan against the gradient noise. Output: list of dict."""
+def thresholds(plan, noise_pct, difference_m):
+    """Every gradient threshold of the plan (plan_io.Plan) against the gradient noise. Output: list of dict."""
     found = []
     for key in THRESHOLD_KEYS:
-        value = common.value(config, key)
+        value = plan.setting(key)    # the value of the drawing: the skew of a graded plan is not in its configuration
         if isinstance(value, list):
             found.extend((f"{key}[{i}]", v) for i, v in enumerate(value))
         elif key != "guidelines.skew_pct" or value > 0:
             found.append((key, value))
             if key in DESIGN_LIMIT_KEYS:
-                margin = common.value(config, "bundle.design_margin_pct")
+                margin = plan.setting("bundle.design_margin_pct")
                 found.append((f"{key} - bundle.design_margin_pct", round(value - margin, 6)))
     found.append(("LEVEL_PCT", LEVEL_PCT))
     return [{"key": key, "value_pct": value, "ratio": round(value / noise_pct, 6),
@@ -295,7 +296,7 @@ def main(argv=None):
         plan = plan_io.load(a.folder, a.plan, draft=True)
         config = plan.config
         surface = plan_io.open_raster(plan.folder / "raster" / "work-dem.tif")
-        window, spacing = common.value(config, "metrics.window_m"), plan.info["spacing_m"]
+        window, spacing = common.value(config, "metrics.window_m"), plan.setting("pattern.row_spacing_m")
         # The error of the height difference between the two ends of the window: `accuracy` is a per-cell error,
         # so two independent ends give sqrt(2) times it; `relative` already is the error of a difference.
         difference_m = math.sqrt(2) * accuracy if relative is None else relative
@@ -316,7 +317,7 @@ def main(argv=None):
                                "accuracy_kind": "absolute" if relative is None else "relative",
                                "noise_pct": round(noise_pct, 5), "upper_estimate": relative is None},
             "noise_factor": NOISE_FACTOR,
-            "thresholds": thresholds(config, noise_pct, difference_m),
+            "thresholds": thresholds(plan, noise_pct, difference_m),
             "contour_tolerance": {"key": "guidelines.contour_tol_m", "value_m": tolerance,
                                   "ratio": round(tolerance / accuracy, 4),
                                   "within_noise": tolerance < NOISE_FACTOR * accuracy},

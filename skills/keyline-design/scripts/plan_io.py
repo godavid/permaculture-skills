@@ -22,6 +22,13 @@ has them. A listed file that is missing, changed or without its layer is an erro
 layer: a lost `no-rip.gpkg` must not read as "no restriction". A file that is not listed is not part
 of the plan.
 
+Settings. `plan.setting("section.key")` gives the value that the plan was drawn with. The planner gives some
+values to one drawing on the command line and does not write them into the plan's configuration file
+(`config/<id>.toml`): the skew of its own graded trial (`<family>-graded`), and the wider row spacing of
+the wide family. The plan's entry in `result/plan.json` holds the value of the drawing (`skew_pct`,
+`spacing_m`), so the entry is read first, and the configuration file only for a key that the entry does not
+hold. Never read these keys from `plan.config`.
+
 Trust. The folder may come from somebody else, so its content is data: a plan name that is not a plain
 file name, a row id with control characters, an absurd length and a file that is not the GeoPackage or
 GeoTIFF it claims to be are refused, and a CSV cell that a spreadsheet would run as a formula gets an
@@ -63,6 +70,10 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")      # no text needs t
 FORMULA = r'(?=[\s"]*[=+\-@＝＋－＠])'
 NUMBER = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
 # Bounds against absurd input (own convention), far above any farm.
+# The settings that make_plan gives to one drawing on the command line (draw_variant --skew, --row-spacing)
+# without writing them into config/<id>.toml: the key → where the plan's entry in result/plan.json keeps
+# the value that the drawing used.
+DRAWN_WITH = {"guidelines.skew_pct": "skew_pct", "pattern.row_spacing_m": "spacing_m"}
 MAX_LINES_M, MAX_TREES, MAX_CELLS = 10_000_000.0, 2_000_000, 500_000_000
 
 
@@ -181,7 +192,8 @@ def write_files(out, files):
 class Plan:
     """One plan of a finished run. Make it with `load`.
 
-    `config`, `boundary`, `passes` and `do_not_rip` are read at their first use: a file that cannot
+    `setting(key)` is the value the plan was drawn with; `config` alone does not hold all of them (see
+    DRAWN_WITH). `config`, `boundary`, `passes` and `do_not_rip` are read at their first use: a file that cannot
     be read, or a listed file that differs from the run, raises PlanError with code 1 there, not in
     `load`."""
 
@@ -237,6 +249,18 @@ class Plan:
             reason = "" if isinstance(error, SystemExit) else f" ({error!r})"
             raise PlanError(f"The configuration of the plan cannot be read: {self.info.get('config')}{reason}.",
                             1) from None
+
+    def setting(self, key):
+        """The value of the setting `key` ("section.name") that the plan was drawn with: from the plan's entry
+        in result/plan.json for a key of DRAWN_WITH that the entry holds, else from the configuration.
+        Raises PlanError with code 1 for an entry value that is no number of 0 or more."""
+        held = self.info.get(DRAWN_WITH.get(key))
+        if held is None:
+            return common.value(self.config, key)
+        if isinstance(held, bool) or not isinstance(held, (int, float)) or not math.isfinite(held) or held < 0:
+            raise PlanError(f'The plan "{self.id}" cannot be read: {DRAWN_WITH[key]} in result/plan.json is '
+                            f"{held!r}, not a number of 0 or more.", 1)
+        return held
 
     @cached_property
     def boundary(self):

@@ -161,6 +161,17 @@ def test_skew_is_a_threshold_only_above_zero(project):
     assert t["guidelines.skew_pct"]["value_pct"] == 0.5 and t["guidelines.skew_pct"]["within_noise"] is True
 
 
+def test_skew_of_a_graded_plan_is_a_threshold(project):
+    # The planner's own graded trial: the skew is in the plan's entry, and its configuration file says 0.
+    folder = plane(project, skew_pct=0.2)
+    plan = plan_io.load(folder)
+    assert plan.config["guidelines"]["skew_pct"]["value"] == 0 and plan.info["skew_pct"] == 0.2
+    assert run(folder) == 0
+    t = {x["key"]: x for x in report(folder)["thresholds"]}
+    assert t["guidelines.skew_pct"]["value_pct"] == 0.2 and t["guidelines.skew_pct"]["within_noise"] is True
+    assert "`guidelines.skew_pct` | 0.2 %" in (folder / "result" / "long-accuracy.md").read_text(encoding="utf-8")
+
+
 def test_level_constant_equals_make_plan():
     import make_plan
     assert terrain_accuracy.LEVEL_PCT == make_plan.LEVEL_PCT
