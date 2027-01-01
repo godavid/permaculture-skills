@@ -177,10 +177,8 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
         a, b = 0., g.length
         turns = {}
         ends = row["new_turns"]
-        # With two new ends a neighbour can force the first one past a steep
-        # stretch. A probe that ignores the neighbour cannot rule that out.
-        check_grade = gradient is not None and not P.fs and (commit or len(ends) == 1)
-        for i in reversed(ends) if reverse else ends:
+        check_grade = gradient is not None and not P.fs
+        for i in (reversed(ends) if reverse else ends):
             record = ends[i]
             other = turns[1-i][1] if 1-i in turns else None
             # Moving either end changes the gradient windows. Measure only once
@@ -227,6 +225,14 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
             log["new_ends"].append(record)
         return None
 
+    def fit(j, ignored, commit):
+        reason = try_piece(j, ignored, commit)
+        if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
+            # Let the opposite end move past the bad windows instead.
+            if not try_piece(j, ignored, commit, reverse=True):
+                return None
+        return reason
+
     def drop(j, reason):
         pending.remove(j)
         removed.add(j)
@@ -235,27 +241,32 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
     while pending:
         # Release pieces that cannot fit even without their undecided neighbours.
         # A committed piece only shrinks, so the original spatial index remains a superset.
+        steep = {}
         if len(pending) > 1:
             ignore = removed | pending
             for j in sorted(pending):
-                reason = try_piece(j, ignore, commit=False)
-                if reason:
+                reason = fit(j, ignore, commit=False)
+                if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
+                    # A neighbour can force the first end past a steep stretch.
+                    # Try the actual constraints before discarding this piece.
+                    steep[j] = reason
+                elif reason:
                     drop(j, reason)
         if not pending:
             break
         count = len(pending)
         for j in sorted(pending):
-            reason = try_piece(j, removed, commit=True)
-            if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
-                # Let the opposite end move past the bad windows instead. A
-                # failed attempt reserves nothing and keeps the original cause.
-                if not try_piece(j, removed, commit=True, reverse=True):
-                    reason = None
+            reason = fit(j, removed, commit=True)
             if not reason:
                 pending.remove(j)
         if len(pending) == count:
-            # Only mutually blocking pieces remain. Prefer the earlier row in design order.
-            drop(max(pending), reason)
+            # A piece that failed even on its own must not take the only
+            # approach of a viable neighbour. Otherwise prefer design order.
+            if steep:
+                j = max(steep)
+                drop(j, steep[j])
+            else:
+                drop(max(pending), reason)
     log["trimming"].extend({"original_id": s["id"], "length_m": g.length, "reason": reason}
                             for s, reason, g in cuts)
     return [row for i, row in enumerate(rows) if i not in removed], cuts

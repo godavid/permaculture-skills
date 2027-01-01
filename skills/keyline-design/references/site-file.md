@@ -182,7 +182,8 @@ the full approach to a new headland. It does so only if the outer fragment is to
 row and enough length remains. It rechecks the curve on the row, the approach and both together.
 On all locally fitted plans the planner can move a new row end farther in along the row to
 leave the full approach clear. It releases the space of rejected pieces and retries neighbours.
-If the remaining pieces block one another, the last in design order drops out first.
+If the remaining pieces block one another, the planner first drops a piece that also
+failed the gradient check on its own. It breaks ties by dropping the last in design order.
 
 Moving a row end changes which stretches the gradient check measures. Where a row must also
 serve as a rip, the planner checks the remaining row against the p90 and maximum gradient limits

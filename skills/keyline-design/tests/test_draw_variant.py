@@ -403,6 +403,27 @@ def test_two_new_ends_recheck_the_first_end_before_giving_up(neighbour):
     assert all(reason == "headland" for _, reason, _ in cuts)
 
 
+def test_a_steep_two_ended_piece_cannot_take_a_neighbours_only_approach():
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=False,
+                        r_machine=12., min_row=40., step=2., tight=23.5, l3=False, wedge_min=12.)
+    # At the minimum length neither piece can retreat. A and B compete for
+    # the same approach. Only B can keep its gradient within the limit.
+    a = LineString([(0., 0.), (40., 0.)])
+    b = LineString([(-64., 0.), (-24., 0.)])
+    rows = [dict(id="A", bundle="A", geom=a, before_cut=a, l1_end=[None, None], new_turns={
+                0: dict(approach=[(0., 0.), (-24., 0.)]), 1: dict(approach=[(40., 0.), (64., 0.)])}),
+            dict(id="B", bundle="B", geom=b, before_cut=b, l1_end=[None, None],
+                 new_turns={1: dict(approach=[(-24., 0.), (0., 0.)])})]
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches(
+        rows, box(-150, -100, 150, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks(rows, [], p),
+        lambda part: "gradient_max" if part.bounds[0] >= 0 else None)
+    assert kept == [rows[1]]
+    assert len(log["new_ends"]) == 1
+    assert log["trimming"] == [dict(original_id="A", reason="gradient_max", length_m=40.)]
+
+
 def test_approach_gradient_checks_the_export_grid(project):
     cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.}).cfg
     surface = SimpleNamespace(z_xy=lambda x, y: .0100005 * x - .2 * y)
