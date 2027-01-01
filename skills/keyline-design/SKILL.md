@@ -38,6 +38,8 @@ Write `site.json` next to the user's files. All fields: [references/site-file.md
 bash <skill>/scripts/run.sh make_plan site.json --out keyline-plan
 ```
 
+If a second elevation grid is available, [compare it](references/site-file.md#compare-a-second-elevation-grid) with `--reference FILE`. Check any tilt warning before using the plan.
+
 It needs [`uv`](https://docs.astral.sh/uv/). The first run downloads the pinned Python packages.
 
 | Code | Meaning | What you do |

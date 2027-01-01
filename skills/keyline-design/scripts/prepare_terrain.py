@@ -891,7 +891,7 @@ def main(argv=None):
     if not ref_reason and accepted:
         warning.append(
             f"The tilt measured from the reference is {k.percent(ref['flat_tilt_pct'], 3)}, above the "
-            "limit, but the project owner accepted the DEM (decisions.dem_accepted).")
+            "limit before rounding. Continuing because decisions.dem_accepted is set. Check levels on site.")
     code = (k.CODE_DECISION_NEEDED if todos else
            k.CODE_CONDITION_FAILED if failed else k.CODE_DONE)
 
