@@ -168,6 +168,24 @@ def direction_metric(cfg, weight, strip_zone):
                          input_sha256=data_items["input_sha256"], side_count=len(sides))
 
 
+def saved_approaches(ends, headland, p):
+    """A turn can lose part of its footprint to the boundary or a strip during export."""
+    tolerance = draw_bundles.EPS_BOUNDARY_M
+    available = headland.buffer(tolerance)
+    for end in ends:
+        point = shapely.Point(end["x"], end["y"])
+        end["turn_area_dist_m"] = None if headland.is_empty else headland.distance(point)
+        fits = not headland.is_empty and end["turn_area_dist_m"] <= tolerance
+        if "approach" in end:
+            approach = shapely.LineString(end["approach"])
+            half = draw_bundles.headland_half_width(p, end["infill_row"])
+            footprint = approach.buffer(half, cap_style="flat")
+            fits = (fits and approach.length >= p.turn_area - 1e-9 and half >= p.machine_width / 2
+                    and available.covers(footprint))
+        end["turn_area_ok"] = fits
+    return all(e["turn_area_ok"] for e in ends)
+
+
 def variant(a):
     cfg = k.load_config(a.config)
     for x in [a.tree_spacing, a.row_spacing, a.smoothing, a.curve_base, a.pass_spacing, a.gap]:
@@ -204,6 +222,8 @@ def variant(a):
         raise ValueError("--pass-end-stub is a non-negative, finite length for new, continuously measured passes.")
     if (a.rim_offset_shift or a.new_turn_area) and not a.local:
         raise ValueError("The rim offset shift and the new turn area belong to the --local variant.")
+    if a.trim_end_bends and (not a.new_turn_area or a.point_pattern):
+        raise ValueError("--trim-end-bends needs --new-turn-area and the continuous curve test.")
     if a.gap is not None and (a.metrics_only or a.pass_spacing is None or a.gap < a.pass_spacing):
         raise ValueError("--gap needs a new variant and a value of at least the given --pass-spacing.")
     if a.denser is not None or a.denser_pass_spacing is not None:
@@ -250,7 +270,7 @@ def variant(a):
         if code:
             return code
     local = ({"smoothing": [], "continuous": not a.point_pattern, "offset": a.rim_offset_shift,
-              "new_turn_area": a.new_turn_area} if a.local else None)
+              "new_turn_area": a.new_turn_area, "trim_end_bends": a.trim_end_bends} if a.local else None)
     direction, direction_data = None, None
     if a.direction_weight:
         direction, direction_data = direction_metric(cfg, a.direction_weight, 10. if a.direction_band is None else a.direction_band)
@@ -319,11 +339,8 @@ def variant(a):
           all(s["passed"] for s in mark["rows"]) and not any(x["tight_row_count"] for x in curve))
     if local is not None and local["new_ends"]:
         headland = shapely.union_all(k.geoms_list(k.read_layer(cfg, path_of.pattern, "headlands")))
-        for end in local["new_ends"]:
-            point_item = shapely.Point(end["x"], end["y"])
-            end["turn_area_dist_m"] = None if headland.is_empty else headland.distance(point_item)
-            if end["turn_area_dist_m"] is None or end["turn_area_dist_m"] > draw_bundles.EPS_BOUNDARY_M:
-                reason = False
+        if not saved_approaches(local["new_ends"], headland, p):
+            reason = False
     if a.pass_spacing is not None:
         turn_area = k.geoms_list(k.read_layer(cfg, path_of.pattern, "headlands"))
         forbidden = shapely.union_all(turn_area + ([outer] if outer is not None else []))
@@ -394,6 +411,8 @@ def main(argv=None):
                     help="move a row near the edge by at most the row spacing tolerance")
     ap.add_argument("--new-turn-area", action="store_true",
                     help="leave room for a headland behind the new end of shortened rows")
+    ap.add_argument("--trim-end-bends", action="store_true",
+                    help="with --new-turn-area, try cutting one tight bend near a row end")
     ap.add_argument("--pass-spacing", type=float, help="spacing of the inter-row passes in metres")
     ap.add_argument("--denser", choices=("upper", "lower"),
                     help="subsoil more densely where the upslope path is shorter (upper) or longer (lower)")

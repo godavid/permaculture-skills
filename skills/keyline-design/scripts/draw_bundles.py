@@ -152,10 +152,11 @@ WATER_REASONS = ("p90", "max", "correct_ratio", "valley_crossing", "ridge_crossi
 NO_RIP_REASONS = ("valley_crossing", "gradient_max", "gradient_p90", "short")
 CUT_CODES = (2, 3, 5, 6, 7, 8, 9)
 REASON_TEXT = {
+    "tight_curve": "bend too tight for the machine on the row or its approach",
     "conflict": "conflict (closer to a placed row than row spacing − tolerance, or in the headland "
                "of another bundle; the other row takes the place)",
     "short_run": "short free run (no room for two headlands and the shortest row)",
-    "headland": "headland at both ends of a free run",
+    "headland": "room for a headland, including cuts where a full approach would not fit",
     "valley_crossing": "valley crossing in the wrong direction (water would flow towards the "
                        "valley, M-E4)",
     "gradient_max": "above the maximum gradient limit",
@@ -190,8 +191,8 @@ WEDGE_PRIORITY = [("short", ("short_run", "short_or_gap")), ("spacing_wide", ("s
             ("gradient_p90", ("gradient_p90",)), ("gradient_max", ("gradient_max",)),
             ("valley_crossing", ("valley_crossing",))]
 # With wedge filling there are more reasons: an infill candidate dropped because of the minimum
-# spacing or a headland (`tight_slot`), the strip beside an infill row headland (`headland`; that
-# headland is narrower than the row spacing), and the strip along the boundary (`boundary`, from
+# spacing or a headland (`tight_slot`), a strip beside a narrow infill headland or dropped for
+# lack of approach space (`headland`), and the strip along the boundary (`boundary`, from
 # the remaining `between_bundles` cells: the distance to the nearest row plus the distance to the
 # boundary is below the row spacing, so the next offset would run outside).
 WEDGE_REASONS_STAKEOUT = WEDGE_REASONS + ("tight_slot", "headland", "boundary")
@@ -1018,6 +1019,10 @@ def full_pair(a, b, l3=False):
     return a["bundle"] == b["bundle"] or not (a.get("infill_row") or b.get("infill_row"))
 
 
+def headland_half_width(P, infill_row):
+    return min(P.row_spacing, P.wedge_min) / 2.0 if infill_row else P.turn_area_half
+
+
 def wedge_fill(ctx, bundles, rows, P):
     """Infill rows that continue the pattern of the bundles. The bundles (`design_it`) and the final
     non-infill rows (`rows`, after the post-measurement trim) are given and do not change.
@@ -1035,7 +1040,7 @@ def wedge_fill(ctx, bundles, rows, P):
     length by reason at the new candidate points {reason: m}, dropped stretches
     [(bundle, k, reason, geom)])."""
     P2 = SimpleNamespace(**vars(P))
-    P2.turn_area_half = min(P.row_spacing, P.wedge_min) / 2.0
+    P2.turn_area_half = headland_half_width(P, True)
     ctx2 = Environment(ctx.f, ctx.workable, ctx.valley, P2, ctx.direction)
     infill, stat, cut_list = [], {}, []
     new_turn_areas = {kt["id"]: [] for kt in bundles}
@@ -1115,7 +1120,7 @@ def infill_bundles(ctx, main_lns, bundles, rows, infill, new_turn_areas, P, log)
     row slots of the infill bundles (without conflict) {reason: m} and the dropped stretches
     [(bundle, k, reason, geom)]."""
     P2 = SimpleNamespace(**vars(P))
-    P2.turn_area_half = min(P.row_spacing, P.wedge_min) / 2.0
+    P2.turn_area_half = headland_half_width(P, True)
     ctx2 = Environment(ctx.f, ctx.workable, ctx.valley, P2, ctx.direction)
     base = Status(P.wedge_min)
     base.add_to([s["geom"] for s in rows + infill],
@@ -1155,6 +1160,8 @@ def identify(rows):
         number[code_k] = number.get(code_k, 0) + 1
         base = f"{s['bundle']}-{LETTER}{s['k']:+d}" if s["k"] else f"{s['bundle']}-{LETTER}0"
         s["id"] = base if number[code_k] == 1 else f"{base}.{number[code_k]}"
+        for record in s.pop("new_turns", {}).values():
+            record["row_id"] = s["id"]
 
 
 def to_measure(cfg, f, environment, rows, P, target):
@@ -1259,6 +1266,44 @@ def _cut_ends(s, pcs, sp):
     return output
 
 
+def headland_checks(rows, turn_areas, P):
+    """Shared L1 clearance checks for choosing an approach and reserving the final headland."""
+    tree = shapely.STRtree([s["geom"] for s in rows])
+    existing = shapely.STRtree([g.buffer(-EPS_BOUNDARY_M) for g in turn_areas])
+    added, centres = [], []
+    distances = np.linspace(0., P.turn_area, max(int(math.ceil(P.turn_area / P.step)), 1) + 1)
+
+    def blocked(i, middle, ignored=(), other=None):
+        pt = shapely.line_interpolate_point(middle, distances)
+        if existing.query(pt, predicate="intersects").size or any(shapely.intersects(f, pt).any() for f in added):
+            return True
+        # The export pass visits wide headlands before infill headlands, while the fitter
+        # may have reserved a narrow one first. Protect both directions during fitting.
+        if centres or other is not None:
+            half = headland_half_width(P, rows[i].get("infill_row"))
+            footprint = middle.buffer(half, cap_style="flat").buffer(-EPS_BOUNDARY_M)
+            if any(shapely.intersects(footprint, c).any() for c in centres):
+                return True
+            if other is not None:
+                opposite = other.buffer(half, cap_style="flat").buffer(-EPS_BOUNDARY_M)
+                if (shapely.intersects(opposite, pt).any() or
+                        shapely.intersects(footprint, shapely.line_interpolate_point(other, distances)).any()):
+                    return True
+        for j in tree.query(middle, predicate="dwithin", distance=P.tight):
+            if j != i and j not in ignored:
+                limit = P.tight if full_pair(rows[i], rows[j], P.l3) else P.wedge_min
+                if (shapely.distance(rows[j]["geom"], pt) < limit - 1e-6).any():
+                    return True
+        return False
+
+    def reserve(poly, middle=None):
+        added.append(poly.buffer(-EPS_BOUNDARY_M))
+        if middle is not None:
+            centres.append(shapely.line_interpolate_point(middle, distances))
+
+    return blocked, reserve
+
+
 def l1_headland_postprocess(rows, turn_areas, P, infill_row):
     """L1 (`bundle.no_headland_beside_foreign_row`) after the final post-measurement trim: classify
     the row ends without a headland again with the design rule (`_headland_at_ends`). If an end is at
@@ -1271,10 +1316,8 @@ def l1_headland_postprocess(rows, turn_areas, P, infill_row):
     05–06 then exit with code 2). Only the rows selected by `infill_row` (non-infill rows are final
     after the bundle build trim, infill rows after the wedge filling trim).
     Returns the new headlands [(row, Polygon)]."""
-    G = [s["geom"] for s in rows]
-    tree_index = shapely.STRtree(G)
-    half = min(P.row_spacing, P.wedge_min) / 2.0 if infill_row else P.turn_area_half
-    occupied = [g.buffer(-EPS_BOUNDARY_M) for g in turn_areas]
+    half = headland_half_width(P, infill_row)
+    blocked, reserve = headland_checks(rows, turn_areas, P)
     new = []
     for i, s in enumerate(rows):
         if "l1_end" not in s or bool(s.get("infill_row")) != infill_row:
@@ -1284,22 +1327,12 @@ def l1_headland_postprocess(rows, turn_areas, P, infill_row):
             if c is None or len(c) < 2 or LineString(c).length < P.turn_area - 1e-9:
                 continue
             middle = substring(LineString(c), 0.0, P.turn_area)
-            n = max(int(math.ceil(P.turn_area / P.step)), 1)
-            pt = shapely.line_interpolate_point(middle, np.linspace(0.0, P.turn_area, n + 1))
-            collision = any(shapely.intersects(f, pt).any() for f in occupied if not f.is_empty)
-            for j in tree_index.query(middle, predicate="dwithin", distance=P.tight):
-                if collision:
-                    break
-                j = int(j)
-                if j != i:
-                    limit_dist = P.tight if full_pair(s, rows[j], P.l3) else P.wedge_min
-                    collision = bool((shapely.distance(G[j], pt) < limit_dist - 1e-6).any())
-            if collision:
+            if blocked(i, middle):
                 s["turn_area_conflict"] = True
                 continue
             poly = middle.buffer(half, cap_style="flat")
             new.append((s, poly))
-            occupied.append(poly.buffer(-EPS_BOUNDARY_M))
+            reserve(poly)
             s["l1_end"][vi] = None
     return new
 
@@ -1997,6 +2030,10 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     if local is not None:
         import fix_locally
         rows, keyline_variants_geom = fix_locally.repair(rows, workable, P, _cut_ends, cut_curve, local)
+        if local.get("new_turn_area") and P.turn_area > 0 and local["new_ends"]:
+            rows, reserved = fix_locally.fit_approaches(
+                rows, workable, P, local, headland_half_width, cut_curve, headland_checks(rows, turn_areas, P))
+            cut_out += reserved
         if not rows:
             k.exit_with(k.CODE_CONDITION_FAILED, "No tree row is left after the local repair.")
         cut_out += keyline_variants_geom
@@ -2056,10 +2093,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     for bundle_key, code_k, reason, g in infill_cut:
         cut_recs.append({"block_id": bundle_key, "k": code_k, "reason": reason, "length_m": g.length, "infill_row": True})
         cut_geoms.append(g)
-    strip_zone, fs, wedge, wedges, wedge_cell = areas(slope, workable, rows, turn_areas, cut_recs, cut_geoms, P,
-                                            fill_mode)
     for s, reason, g in cut_out:
-        cut_recs.append({"block_id": s["bundle"], "k": s["k"], "reason": reason, "length_m": g.length})
+        cut_recs.append({"block_id": s["bundle"], "k": s["k"], "reason": reason, "length_m": g.length,
+                         **({"infill_row": bool(s.get("infill_row"))} if fill_mode else {})})
         cut_geoms.append(g)
     for s, reason, g in infill_cut_out:
         cut_recs.append({"block_id": s["bundle"], "k": s["k"], "reason": reason, "length_m": g.length,
@@ -2068,6 +2104,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     if fill_mode:
         for r in cut_recs:
             r["infill_row"] = bool(r.get("infill_row", False))
+    # The final list includes space lost when fitting a complete approach.
+    strip_zone, fs, wedge, wedges, wedge_cell = areas(slope, workable, rows, turn_areas, cut_recs, cut_geoms, P,
+                                                     fill_mode)
 
     # 6. summary
     L = np.array([s["m"]["length_m"] for s in rows])

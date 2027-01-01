@@ -145,6 +145,214 @@ def test_local_smoothing_leaves_an_unresolved_bend_for_the_final_check():
     assert draw_passes.tight_curves(bend, 12., continuous=True)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("blocked", [False, True])
+def test_end_bend_keeps_a_full_approach_and_rechecks_conflicts(reverse, blocked):
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=True, turn_area=24.,
+                        row_spacing=25., tight=24.5, wedge_min=12.5, turn_area_half=12.5, step=2., l3=False)
+    g = LineString([(0, 0), (0, 10), (150, 10)])
+    if reverse:
+        g = g.reverse()
+    row = dict(id="K1-k0", bundle="K1", geom=g, rip=[(0., g.length)], l1_end=[None, None])
+    log = {"smoothing": [], "continuous": True, "new_turn_area": True}
+    unchanged, cuts = fix_locally.repair([row], box(-60, -60, 230, 100), p, draw_bundles._cut_ends,
+                                         draw_bundles.cut_curve, log)
+    assert not cuts and unchanged[0]["geom"].equals_exact(g, 0)
+    log["trim_end_bends"] = True
+    rows, removed = fix_locally.repair([row], box(-60, -60, 230, 100), p, draw_bundles._cut_ends,
+                                        draw_bundles.cut_curve, log)
+    saved, = rows
+    (_, reason, lost), = removed
+    assert reason == "tight_curve" and len(log["new_ends"]) == 1
+    assert lost.length + saved["geom"].length == pytest.approx(g.length)
+    assert saved["geom"].length >= p.min_row
+    assert saved["rip"][0] == pytest.approx((0, saved["geom"].length))
+    approach = LineString(saved["l1_end"][int(reverse)])
+    assert approach.length == pytest.approx(p.turn_area)
+    assert approach.coords[0] == saved["geom"].coords[-1 if reverse else 0]
+    for line in (saved["geom"], approach):
+        assert not draw_passes.tight_curves(line, p.r_machine, continuous=True)
+    if blocked:
+        rows.append(dict(id="K2-k0", bundle="K2", geom=LineString([(0, 13), (40, 13)])))
+    turns = draw_bundles.l1_headland_postprocess(rows, [], p, infill_row=False)
+    assert len(turns) == int(not blocked)
+    assert bool(saved.get("turn_area_conflict")) == blocked
+    stored = turns[0][1] if turns else box(0, 0, 1, 1)
+    assert v.saved_approaches(log["new_ends"], stored, p) == (not blocked)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("edge", [143., 151.])
+def test_end_bend_after_the_opposite_end_was_clipped(reverse, edge):
+    p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=True, turn_area=24.,
+                        row_spacing=25., tight=24.5, wedge_min=12.5, turn_area_half=12.5, step=2., l3=False)
+    g = LineString([(0, 0), (0, 10), (150, 10)])
+    if reverse:
+        g = g.reverse()
+    free = box(-60, -60, edge, 100)
+    row = dict(id="K1-k0", bundle="K1", geom=g, rip=[(0., g.length)], l1_end=[None, None])
+    log = dict(smoothing=[], continuous=True, new_turn_area=True, trim_end_bends=True)
+    rows, cuts = fix_locally.repair([row], free, p, draw_bundles._cut_ends, draw_bundles.cut_curve, log)
+    assert sorted(reason for _, reason, _ in cuts) == ["tight_curve", "workable_edge"]
+    kept, extra = fix_locally.fit_approaches(rows, free, p, log, draw_bundles.headland_half_width,
+                                            draw_bundles.cut_curve, draw_bundles.headland_checks(rows, [], p))
+    saved, = kept
+    assert len(log["new_ends"]) == 2
+    line = saved["geom"]
+    assert line.length >= p.min_row
+    assert sum(part.length for _, _, part in cuts + extra) + line.length == pytest.approx(g.length)
+    assert saved["rip"][0] == pytest.approx((0., line.length))
+    for i, rec in enumerate(log["new_ends"]):
+        assert g.interpolate(rec["s_m"]).coords[0] == pytest.approx(line.coords[-1 if i else 0])
+        assert LineString(rec["approach"]).length == pytest.approx(p.turn_area)
+    turns = draw_bundles.l1_headland_postprocess(kept, [], p, infill_row=False)
+    assert len(turns) == 2 and v.saved_approaches(log["new_ends"], turns[0][1].union(turns[1][1]), p)
+
+
+def test_saved_approaches_need_the_full_footprint_after_clipping():
+    p = SimpleNamespace(turn_area=24., machine_width=6., row_spacing=24., wedge_min=7., turn_area_half=12.)
+    approach = LineString([(34, 0), (10, 0)])
+    end = dict(x=34, y=0, approach=list(approach.coords), infill_row=True)
+    area = approach.buffer(3.5, cap_style="flat")
+    other = LineString([(-30, 7.5), (20, 7.5)]).buffer(12., cap_style="flat")
+    assert v.saved_approaches([end], area, p)
+    assert not v.saved_approaches([end], area.difference(other), p)
+    assert end["turn_area_dist_m"] == 0 and not end["turn_area_ok"]
+    assert not v.saved_approaches([end], area.intersection(box(0, -3, 40, 3)), p)
+    assert not v.saved_approaches([dict(end, infill_row=False)], area, p)
+    assert not v.saved_approaches([end], area.difference(area), p)
+    assert v.saved_approaches([end], area.buffer(-.0006), p)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("space", [False, True])
+def test_fit_approaches_trims_only_the_blocked_piece_and_restations_rips(reverse, space):
+    p = SimpleNamespace(turn_area=24., machine_width=6., row_spacing=24., wedge_min=7., turn_area_half=12.,
+                        r_machine=12., min_row=40., step=2., fs=True, tight=23.5, l3=True)
+    line = LineString([(34, 0), (134, 0)])
+    i = int(reverse)
+    turn = [(34, 0), (10, 0)]
+    ends = [None, None]
+    ends[i] = turn
+    g = line.reverse() if reverse else line
+    rec = dict(x=34., y=0., approach=turn, infill_row=True)
+    row = dict(id="A", geom=g, before_cut=g, rip=[(0., 100.)], l1_end=ends,
+               new_turns={i: rec}, infill_row=True, bundle="K1", k=0)
+    neighbour = dict(id="B", geom=LineString([(-30, 7.5), (20 if space else 130, 7.5)]), bundle="K2", k=0)
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches([row, neighbour], box(-100, -100, 220, 100), p, log,
+                                           draw_bundles.headland_half_width, draw_bundles.cut_curve,
+                                           draw_bundles.headland_checks([row, neighbour], [], p))
+    assert kept[-1] is neighbour
+    assert len(cuts) == 1 and cuts[0][1] == "headland"
+    if not space:
+        assert kept == [neighbour] and not log["new_ends"]
+        assert cuts[0][2].length == pytest.approx(100.)
+        return
+    assert kept[0] is row
+    assert row["geom"].length == pytest.approx(90.)
+    assert row["rip"] == [(0., 90.)]
+    assert cuts[0][2].length == pytest.approx(10.)
+    assert rec["inward_m"] == 10. and rec["x"] == 44.
+    assert rec["s_m"] == (90. if reverse else 10.)
+    assert v.saved_approaches(log["new_ends"], box(20, -3.5, 44, 3.5), p)
+    draw_bundles.identify(kept)
+    assert rec["row_id"] == row["id"] == "K1-k0"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mutual", [False, True])
+def test_fit_approaches_releases_a_rejected_rows_strip(reverse, mutual):
+    p = SimpleNamespace(turn_area=24., machine_width=6., row_spacing=24., wedge_min=12.5, turn_area_half=12.,
+                        r_machine=12., min_row=100., step=2., fs=False, tight=23.5, l3=True)
+
+    def piece(key, x, y, infill, direction=1):
+        g = LineString([(x, y), (x + 100 * direction, y)])
+        turn = [(x, y), (x - p.turn_area * direction, y)]
+        return dict(id=key, geom=g, before_cut=g, bundle=key, infill_row=infill, l1_end=[turn, None],
+                    new_turns={0: dict(approach=turn, original_id=key)})
+
+    rows = ([piece("K1", 100, 18, True, -1), piece("K2", 110, 30.5, True)] if mutual else
+            [piece("K1", 0, 4, False), piece("K2", 40, 16.5, True)])
+    if reverse:
+        rows.reverse()
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches(rows, box(-60, 0, 250, 100), p, log,
+                                           draw_bundles.headland_half_width, draw_bundles.cut_curve,
+                                           draw_bundles.headland_checks(rows, [], p))
+    expected = rows[0]["id"] if mutual else "K2"
+    assert [s["id"] for s in kept] == [expected]
+    assert len(cuts) == 1 and cuts[0][0]["id"] != expected and cuts[0][1] == "headland"
+    assert [r["original_id"] for r in log["new_ends"]] == [expected]
+    assert len(draw_bundles.l1_headland_postprocess(kept, [], p, infill_row=True)) == 1
+
+
+def test_fit_approaches_honours_narrow_centres_if_the_wide_turn_is_fitted_later():
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., wedge_min=7.,
+                        step=2., tight=23.5, l3=True)
+    rows = [dict(bundle="K1", geom=LineString([(30, 7.5), (130, 7.5)])),
+            dict(bundle="K2", geom=LineString([(-100, 0), (0, 0)]), infill_row=True)]
+    blocked, reserve = draw_bundles.headland_checks(rows, [], p)
+    narrow = LineString([(0, 0), (24, 0)])
+    wide = LineString([(30, 7.5), (6, 7.5)])
+    assert not blocked(1, narrow) and not blocked(0, wide)
+    reserve(narrow.buffer(3.5, cap_style="flat"), narrow)
+    assert blocked(0, wide)
+    assert not blocked(0, LineString([(60, 7.5), (36, 7.5)]))
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_fit_approaches_avoids_occupied_turns(existing):
+    p = SimpleNamespace(turn_area=24., r_machine=12., row_spacing=24., min_row=40., step=2., tight=23.5)
+    line = LineString([(34, 0), (134, 0)])
+    occupied = box(9, -1, 20, 1)
+    blocked, reserve = draw_bundles.headland_checks([dict(geom=line)], [occupied] if existing else [], p)
+    if not existing:
+        reserve(occupied)
+    shift, turn = fix_locally._place_turn(line, 0, [(34, 0), (10, 0)], 0., line.length,
+                                         box(-30, -30, 180, 30), 3.5, p, lambda t: blocked(0, t))
+    assert shift == 10.
+    assert turn.coords[-1] == (20., 0.)
+
+
+def test_fit_approaches_reports_a_tight_interior_bend_separately():
+    p = SimpleNamespace(turn_area=24., machine_width=6., row_spacing=24., wedge_min=7., turn_area_half=12.,
+                        r_machine=12., min_row=40., step=2., tight=23.5)
+    g = LineString([(34, 0), (94, 0), (94, 60)])
+    turn = [(34, 0), (10, 0)]
+    row = dict(id="A", geom=g, before_cut=g, l1_end=[turn, None], new_turns={0: dict(approach=turn)})
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches([row], box(-100, -100, 220, 100), p, log,
+                                           draw_bundles.headland_half_width, draw_bundles.cut_curve,
+                                           draw_bundles.headland_checks([row], [], p))
+    assert kept == [] and cuts[0][1] == "tight_curve"
+    assert log["trimming"] == [dict(original_id="A", reason="tight_curve", length_m=g.length)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fit_approaches_tries_farther_in_when_the_first_clear_turn_bends_too_tightly(reverse):
+    p = SimpleNamespace(turn_area=24., r_machine=12., row_spacing=24., min_row=40., step=2.)
+    line = LineString([(0, 0), (100, 0)])
+    g = line.reverse() if reverse else line
+    # There is room for the complete 7 m wide infill headland at the current end,
+    # but the last 4 m bend at a right angle. The next straight approach still fits.
+    shift, turn = fix_locally._place_turn(g, int(not reverse), [(100, 0), (120, 0), (120, 4)],
+                                         0., g.length, box(-30, -30, 180, 7.002), 3.5, p, lambda _: False)
+    assert shift == 4.
+    assert turn.length == pytest.approx(p.turn_area)
+    assert turn.coords[0] == (96., 0.) and turn.coords[-1] == (120., 0.)
+
+
+@pytest.mark.parametrize("coords", [
+    [(0, 0), (0, 10), (52, 10)],                 # no room for the approach and a row
+    [(0, 0), (0, 100), (150, 100)],              # two usable pieces, not an end bend
+    [(0, 0), (0, 10), (150, 10), (150, 20)],     # two bends
+])
+def test_end_bend_does_not_salvage_ambiguous_or_short_lines(coords):
+    p = SimpleNamespace(min_row=40., r_machine=12., turn_area=24.)
+    assert fix_locally.trim_end_bend(LineString(coords), p) is None
+
+
 def test_local_edge_also_trims_the_rip_and_restations():
     p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=True)
     g = LineString([(1, 5), (149, 5)])
@@ -341,6 +549,8 @@ def test_does_not_overwrite_and_rejects_bad_input(project):
                                ("trial", 4, ["--metrics-only", "--row-spacing", 22]),
                                ("trial", 4, ["--metrics-only", "--local"]),
                                ("trial", 4, ["--new-turn-area"]),
+                               ("trial", 4, ["--local", "--trim-end-bends"]),
+                               ("trial", 4, ["--local", "--new-turn-area", "--trim-end-bends", "--point-pattern"]),
                                ("trial", 4, ["--rim-offset-shift"]),
                                ("trial", 4, ["--metrics-only", "--pass-spacing", 5, "--gap", 10]),
                                ("trial", 4, ["--gap", 10]),

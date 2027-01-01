@@ -147,18 +147,20 @@ def test_fitted_water_retry_has_distinct_files(tmp_path, monkeypatch):
     def stop(script, *args, config, log, **kwargs):
         assert script == "draw_variant" and args[args.index("--target") + 1] == f"plans/{name}"
         assert config == f"config/{name}.toml" and log == f"plan-{name}"
+        assert ("--trim-end-bends" in args) == name.endswith(("-narrow", "-single"))
         (tmp_path / "logs" / f"{log}.txt").write_text("stopped")
         raise m.SiteError("stopped")
 
     monkeypatch.setattr(project, "run", stop)
     for name, settings in [("water-fitted-graded", rule),
-                           ("water-fitted-graded-narrow", dict(rule, block__max_offset_shift_m=48))]:
+                           ("water-fitted-graded-narrow", dict(rule, block__max_offset_shift_m=48)),
+                           ("water-fitted-graded-single", dict(rule, block__max_offset_shift_m=24))]:
         result = m.draw(project, a, "water", settings, "fitted")
         assert result["id"] == name and result["error"] == "stopped"
 
 
 @pytest.mark.parametrize("result", [
-    "pass", "risk", "turn", "error", "fixed", "limit", "no_recheck", "no_headland", "other_plan"])
+    "pass", "single", "worse", "risk", "turn", "error", "fixed", "limit", "no_recheck", "no_headland", "other_plan"])
 def test_retry_a_failed_water_drawing_with_narrower_groups(tmp_path, monkeypatch, result):
     project = m.Project(tmp_path)
     project.set("bundle.no_headland_beside_foreign_row", result != "no_recheck")
@@ -178,25 +180,32 @@ def test_retry_a_failed_water_drawing_with_narrower_groups(tmp_path, monkeypatch
             name += "-graded"
             ok, risk = False, .22
         if "block__max_offset_shift_m" in rule:
-            assert rule["block__max_offset_shift_m"] == 48 and style == "fitted"
-            name += "-narrow"
+            assert rule["block__max_offset_shift_m"] in (24, 48) and style == "fitted"
+            single = rule["block__max_offset_shift_m"] == 24
+            name += "-single" if single else "-narrow"
             if result == "error":
                 return dict(id=name, family=family, ok=False, error="no drawing")
             ok, risk = result != "turn", .2501 if result == "risk" else .25
+            if result == "single":
+                ok = single
+            if result == "worse" and not single:
+                risk = .2
         return dict(plan(family, 500, risk, ok), id=name, style=style, rule=rule, rows=4,
                     problems=[] if ok else ["turn"])
 
     monkeypatch.setattr(m, "draw", draw)
     results = m.draw_all(project, {"spacing": 24}, workers=2)
-    actual = [r for r in results if r["id"].endswith("-narrow")]
-    retry = result in ("pass", "turn", "risk", "error")
-    assert len(actual) == int(retry)
+    actual = [r for r in results if r["id"].endswith(("-narrow", "-single"))]
+    retry = result in ("pass", "single", "worse", "turn", "risk", "error")
+    assert len(actual) == 2 * int(retry)
     if retry:
-        assert ("skip_reason" in actual[0]) == (result != "pass")
+        assert ("skip_reason" in actual[0]) == (result not in ("pass", "worse"))
+        assert ("skip_reason" in actual[1]) == (result not in ("pass", "single"))
     if result == "error":
         assert "no drawing" in actual[0]["skip_reason"]
     choice, _ = m.recommend(m.best(results))
-    assert choice == {"pass": "water-fitted-graded-narrow", "other_plan": "wide"}.get(result)
+    assert choice == {"pass": "water-fitted-graded-narrow", "worse": "water-fitted-graded-narrow",
+                      "single": "water-fitted-graded-single", "other_plan": "wide"}.get(result)
 
 
 @pytest.mark.parametrize("risk, shown", [
@@ -336,6 +345,13 @@ def test_trial_problems_name_only_the_failed_steps_and_the_row(tmp_path, bundle_
     s["short_rows"] = ["R4"]
     assert len(m.problems(s, tmp_path)) == 1
     assert ("report/05-bundles.json" in m.problems(s)[0]) == bool(bundle_code)
+
+
+def test_trial_problems_report_a_clipped_approach():
+    s = dict(geometry_ok=False, curve=[], continuous_curve={"rows": {"faulty_line_count": 0}},
+             tight_side_offset_rows=[], banned_rows=[], short_rows=[],
+             local={"new_ends": [dict(original_id="C", row_id="C.2", turn_area_ok=False)]})
+    assert m.problems(s) == ["Row C.2 has no complete headland at a new end"]
 
 
 def test_landform_warnings_use_the_configured_ground_slope_and_segment_ids():
