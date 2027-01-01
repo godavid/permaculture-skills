@@ -137,6 +137,68 @@ def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
 
 
+def test_fitted_water_retry_has_distinct_files(tmp_path, monkeypatch):
+    project = m.Project(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "logs").mkdir()
+    a = dict(spacing=24, width=4, trees=5, between=None)
+    rule = dict(m.CUT_FOR_WATER, guidelines__skew_pct=.2)
+
+    def stop(script, *args, config, log, **kwargs):
+        assert script == "draw_variant" and args[args.index("--target") + 1] == f"plans/{name}"
+        assert config == f"config/{name}.toml" and log == f"plan-{name}"
+        (tmp_path / "logs" / f"{log}.txt").write_text("stopped")
+        raise m.SiteError("stopped")
+
+    monkeypatch.setattr(project, "run", stop)
+    for name, settings in [("water-fitted-graded", rule),
+                           ("water-fitted-graded-narrow", dict(rule, block__max_offset_shift_m=48))]:
+        result = m.draw(project, a, "water", settings, "fitted")
+        assert result["id"] == name and result["error"] == "stopped"
+
+
+@pytest.mark.parametrize("result", [
+    "pass", "risk", "turn", "error", "fixed", "limit", "no_recheck", "no_headland", "other_plan"])
+def test_retry_a_failed_water_drawing_with_narrower_groups(tmp_path, monkeypatch, result):
+    project = m.Project(tmp_path)
+    project.set("bundle.no_headland_beside_foreign_row", result != "no_recheck")
+    if result == "fixed":
+        project.fixed.add("block.max_offset_shift_m")
+    if result == "limit":
+        project.set("block.max_offset_shift_m", 48)
+    if result == "no_headland":
+        project.set("pattern.headland_multiplier", 0)
+
+    def draw(project, a, family, rule, style):
+        name = family + (f"-{style}" if style else "")
+        ok = True
+        risk = .25 if family == "wide" and result == "other_plan" else .28
+        if "guidelines__skew_pct" in rule:
+            assert family == "water" and rule["guidelines__skew_pct"] == .2
+            name += "-graded"
+            ok, risk = False, .22
+        if "block__max_offset_shift_m" in rule:
+            assert rule["block__max_offset_shift_m"] == 48 and style == "fitted"
+            name += "-narrow"
+            if result == "error":
+                return dict(id=name, family=family, ok=False, error="no drawing")
+            ok, risk = result != "turn", .2501 if result == "risk" else .25
+        return dict(plan(family, 500, risk, ok), id=name, style=style, rule=rule, rows=4,
+                    problems=[] if ok else ["turn"])
+
+    monkeypatch.setattr(m, "draw", draw)
+    results = m.draw_all(project, {"spacing": 24}, workers=2)
+    actual = [r for r in results if r["id"].endswith("-narrow")]
+    retry = result in ("pass", "turn", "risk", "error")
+    assert len(actual) == int(retry)
+    if retry:
+        assert ("skip_reason" in actual[0]) == (result != "pass")
+    if result == "error":
+        assert "no drawing" in actual[0]["skip_reason"]
+    choice, _ = m.recommend(m.best(results))
+    assert choice == {"pass": "water-fitted-graded-narrow", "other_plan": "wide"}.get(result)
+
+
 @pytest.mark.parametrize("risk, shown", [
     (0.12, "12.0%"), (0.247, "24.7%"), (0.24999, "under 25%"), (0.25, "25.0%"), (0.0001, "under 0.1%")])
 def test_risk_is_stated(risk, shown):

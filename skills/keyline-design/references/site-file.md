@@ -119,6 +119,12 @@ more risky length as a share of the total cannot replace a passing Water first d
 `"guidelines.skew_pct": 0` under `expert.settings` to keep the guides level. Any explicit grade,
 including zero, takes precedence. A grade above the site's limits is never tried automatically.
 
+If no usual drawing qualifies and the graded trial meets the water limit but fails the row checks,
+the planner may try the same grade with narrower groups and local repairs. It limits parallel
+offsets to two row spacings on either side of a guide. This extra trial needs a positive headland,
+headland rechecking and a larger, unfixed offset limit. It must pass both checks. Its identifier
+ends in `-narrow`, so the earlier drawings and their measurements stay available.
+
 Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
 means the drawing appears on the map. Only `recommended` identifies the planner's first choice.
 Ripping risk combines steep stretches and stretches leading towards a valley, counting overlap once.
