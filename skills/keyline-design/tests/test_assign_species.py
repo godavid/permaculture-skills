@@ -24,7 +24,7 @@ def three_rows(project, **options):
 
 
 def assignment(folder, **changes):
-    plan = plan_io.load(folder, draft=True)
+    plan = plan_io.load(folder, "long", draft=True)
     return {"plan": plan.family, "fingerprint": plan.fingerprint, "species": SPECIES,
             "rows": {"1-3": ["QR", "CA", "CA"]}, **changes}
 
@@ -162,6 +162,14 @@ def test_wrong_assignment_is_refused(project, capsys, changes, words):
 def test_malformed_file_is_refused(project, capsys, content):
     folder = three_rows(project)
     assert "species.json" in refused(folder, content, capsys)
+
+
+def test_key_written_twice_is_refused(project, capsys):
+    # json.loads would keep only the last "1-3" and hide a doubly assigned row.
+    folder = three_rows(project)
+    content = json.dumps(assignment(folder)).replace('"rows": {', '"rows": {"1-3": ["SD"], ')
+    assert content.count('"1-3"') == 2
+    assert '"1-3"' in refused(folder, content, capsys)
 
 
 def test_missing_file_is_refused(project, capsys):
