@@ -2,6 +2,10 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
+import threading
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import geopandas as gpd
@@ -136,6 +140,35 @@ def test_whole_run(tmp_path):
         assert p["measured_m"] > 0.6 * p["length_m"] and 0 <= p["risk_share"] <= 1
     # A second run never overwrites the first.
     assert m.main([str(tmp_path / "site.json"), "--out", str(out)]) == 1
+
+
+def test_no_process_starts_while_a_thread_reads_maps(tmp_path, monkeypatch):
+    """Both sides hold the same lock: on macOS a fork during a GDAL call can hang the child."""
+    project = SimpleNamespace(folder=tmp_path, gdal=threading.Lock())
+    held = []
+
+    class Process(subprocess.Popen):
+        def __init__(self, command, **more):
+            held.append(project.gdal.locked())
+            super().__init__([sys.executable, "-c", "print('ready')"], **more)
+
+    monkeypatch.setattr(m.subprocess, "Popen", Process)
+    assert m.Project.run(project, "draw_variant") == 0
+    assert (tmp_path / "logs" / "draw_variant.txt").read_text(encoding="utf-8") == "ready\n"
+
+    class Stop(Exception):
+        pass
+
+    def layer(*_):
+        held.append(project.gdal.locked())
+        raise Stop
+
+    (tmp_path / "plans" / "long").mkdir(parents=True)
+    (tmp_path / "plans" / "long" / "summary.json").write_text("{}", encoding="utf-8")
+    project.write, project.run, project.layer, project.fixed = lambda *a, **k: "", lambda *a, **k: 0, layer, set()
+    with pytest.raises(Stop):
+        m.draw(project, dict(spacing=20, width=3, trees=5, between=None), "long", {}, "")
+    assert held == [True, True] and not project.gdal.locked()
 
 
 def test_scale_bar():
