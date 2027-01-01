@@ -5,7 +5,7 @@ import math
 import re
 
 import pytest
-from shapely import LineString, box
+from shapely import LineString, Point, box
 
 import common as k
 import draw_planting
@@ -348,6 +348,106 @@ def test_subsoiling_plan_is_drawn_as_a_ripping_plan(project):
         assert text not in body
     assert html.count('<path class="row" ') == 2 and len(re.findall(r'<text class="no" [^>]*>2</text>', html)) == 2
     assert_column_inside_frame(sheets(html)[0])
+
+
+def drawn_lines(html, css):
+    """The paths of one class as lines in sheet millimetres, in the order of the file."""
+    return [LineString([(float(x), float(y)) for x, y in re.findall(r"(-?\d+\.?\d*) (-?\d+\.?\d*)", d)])
+            for d in re.findall(rf'<path class="{css}" d="([^"]+)"', html)]
+
+
+def assert_marks_lie_on_drawn_lines(sheet, count):
+    """Every do-not-rip mark of a sheet lies on a row or a plough pass that the same sheet draws."""
+    marks, lines = drawn_lines(sheet, "norip"), drawn_lines(sheet, "row") + drawn_lines(sheet, "pass")
+    assert len(marks) == count
+    for mark in marks:
+        assert min(max(line.distance(Point(c)) for c in mark.coords) for line in lines) < 0.01
+
+
+def pass_labels(html, number):
+    return [Point(float(x), float(y))
+            for x, y in re.findall(rf'<text class="pn" x="([\d.]+)" y="([\d.]+)">P{number}</text>', html)]
+
+
+def test_ripping_plan_draws_every_plough_pass(project, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60), line(80)], use="subsoiling", passes=[line(65), line(70), line(75)],
+                           do_not_rip=[line(60, 40, 60), line(70, 20, 50), line(75, 90, 110)])
+    assert draw(folder) == 0
+    html = page(folder)
+    assert ">Ripping plan</text>" in html
+    assert html.count('<path class="row" ') == 2
+    found = drawn_lines(html, "pass")
+    assert len(found) == 3
+    # The number is the one of export_guidance (PASS001 is the first pass id): P1 is the pass at y = 65,
+    # the lowest of the three on the sheet.
+    south_first = sorted(found, key=lambda g: -g.coords[0][1])
+    for number, drawn in enumerate(south_first, 1):
+        labels = pass_labels(html, number)
+        assert len(labels) == 2
+        assert all(drawn.distance(label) < 5.0 for label in labels)
+    assert not pass_labels(html, 4)
+    assert "Plough pass" in html and html.count('<line class="pass" ') == 1      # the legend names them
+    assert_marks_lie_on_drawn_lines(html, 3)
+    assert_column_inside_frame(sheets(html)[0])
+    assert "3 plough passes" in capsys.readouterr().out
+
+    assert draw(folder, "--scale", 250) == 0      # on every sheet of a split drawing too
+    found = sheets(page(folder))
+    assert len(found) == 2
+    assert sum(len(drawn_lines(sheet, "pass")) for sheet in found) == 6
+    for sheet in found:
+        assert_marks_lie_on_drawn_lines(sheet, len(drawn_lines(sheet, "norip")))
+        assert "Plough pass" in sheet
+
+
+def test_planting_drawing_shows_plough_passes_as_light_lines(project, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60), line(80)], tree_spacing_m=10.0, do_not_rip=[line(60, 40, 60)])
+    assert draw(folder) == 0
+    body = page(folder).split("</style>")[1]
+    assert "Plough pass" not in body and 'class="pass"' not in body and 'class="pn"' not in body
+    assert "plough pass" not in capsys.readouterr().out
+
+    # One pass, longer than the land is wide: the sheet is laid out around it too.
+    finished_plan(p, [line(60), line(80)], tree_spacing_m=10.0, passes=[line(70, -30, 120)],
+                  do_not_rip=[line(60, 40, 60), line(70, 30, 50)])
+    trees = len(plan_io.load(folder).trees())
+    assert draw(folder) == 0
+    html = page(folder)
+    assert ">Planting drawing</text>" in html and "Scale 1:500" in html
+    (drawn,) = drawn_lines(html, "pass")
+    assert drawn.length == pytest.approx(300.0, abs=0.01)      # 150 m at 1:500, nothing cut off
+    assert len(pass_labels(html, 1)) == 2
+    assert "Plough pass" in html and html.count('<line class="pass" ') == 1
+    assert_marks_lie_on_drawn_lines(html, 2)
+    # The tree rows stay the main mark: a pass is a thinner, broken line and has no start ring and no trees.
+    width = {css: float(re.search(rf"\.{css}\{{[^}}]*stroke-width:([\d.]+)", html)[1]) for css in ("row", "pass")}
+    assert width["pass"] < width["row"]
+    assert "stroke-dasharray" in re.search(r"\.pass\{([^}]*)\}", html)[1]
+    assert "stroke-dasharray" not in re.search(r"\.row\{([^}]*)\}", html)[1]
+    assert html.count('<path class="row" ') == 2 and html.count('<circle class="start" ') == 2 + 1
+    assert html.count('<path class="tree ') == trees + 1
+    assert_column_inside_frame(sheets(html)[0])
+    assert "1 plough pass" in capsys.readouterr().out
+
+
+def test_species_folder_without_the_species_file_is_refused(project, tmp_path, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60, 10, 30)], tree_spacing_m=10.0)
+    write_species(folder, ["OAK", "OAK", "OAK"], {"OAK": "Oak"})
+    (tmp_path / "empty").mkdir()
+    for given in (tmp_path / "empty", tmp_path / "mistyped", folder / "result" / "plan.json"):
+        assert draw(folder, "--species", given) == 1, given
+        error = capsys.readouterr().err
+        assert "long-species.csv" in error and "--species" in error
+        assert not (folder / "result" / "long-planting.html").exists()
+    (folder / "result" / "long-species.csv").unlink()
+    assert draw(folder) == 0              # not asked for: plain dots, as before
+    assert "Species are not assigned" in page(folder)
 
 
 def test_legend_that_does_not_fit_is_refused(project, capsys):

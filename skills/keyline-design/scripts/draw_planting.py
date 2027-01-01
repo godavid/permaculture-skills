@@ -15,6 +15,11 @@ Every sheet shows the boundary, the rows with their plan_io row number at both e
 start of each row (tree 1), the tree positions, the do-not-rip stretches, a north arrow (grid north
 of the plan's projection), the scale, a title block and the legend.
 
+Plough passes. When the plan has plough passes between the rows, every sheet shows them too, in both
+kinds of drawing: a thin broken line with `P` and its number at both ends (P12 is PASS012 of
+export_guidance), so that no do-not-rip stretch is drawn without the line it lies on. The sheets are
+laid out around the rows and the passes together.
+
 A subsoiling plan has no trees: its rows are ripped lines. The drawing of such a plan is titled
 "Ripping plan", has no tree marks and no species legend, and species files are not read.
 
@@ -22,9 +27,11 @@ Species. When `<species dir>/<name>-species.csv` (`row_no,row,tree,species,x,y,l
 `species` leaves the position empty) is there, each species code gets its own black-and-white symbol
 and the legend gives its name (from `<name>-planting-list.csv`, `species,name,trees,rows`) and its
 count. The default folder is `<folder>/result`. Positions that differ from the plan's tree positions
-belong to another drawing of the plan: the tool stops. Without the file the trees are plain dots.
+belong to another drawing of the plan: the tool stops. Without the file the trees are plain dots;
+a folder given with `--species` that does not hold the file is an error.
 
-Exit codes: 0 done; 1 bad input (unreadable folder or species files, stale species, a wrong
+Exit codes: 0 done; 1 bad input (unreadable folder or species files, a `--species` folder without the
+species file, stale species, a wrong
 `--scale` or `--paper`, a legend that does not fit the paper: the message lists the papers that hold it)
 or an output that cannot be written; 2 no plan to use (see plan_io), for example a failed plan without
 `--draft`.
@@ -41,6 +48,7 @@ import textwrap
 import numpy as np
 import shapely
 
+import common
 import plan_io
 from plan_io import PlanError
 
@@ -67,11 +75,13 @@ text{font:2.6px sans-serif;fill:#000}.t{font-size:3.4px;font-weight:bold}.b{font
 .frame{fill:none;stroke:#000;stroke-width:.35}
 .boundary{fill:none;stroke:#000;stroke-width:.6;stroke-dasharray:4 1.2 .8 1.2}
 .row{fill:none;stroke:#000;stroke-width:.3}
+.pass{fill:none;stroke:#000;stroke-width:.2;stroke-dasharray:1.6 1}
 .norip{fill:none;stroke:#999;stroke-width:1.8}
 .start{fill:none;stroke:#000;stroke-width:.35}
 .tree{stroke:#000;stroke-width:.25}.f{fill:#000}.o{fill:#fff}
 .code{font-size:2.2px;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:.8;fill:#000}
 .no{font-size:2.8px;font-weight:bold;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:.8}
+.pn{font-size:2.2px;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:.8}
 .draft{font-weight:bold;fill:#ccc;text-anchor:middle;dominant-baseline:central}
 .north,.bar{fill:#000}
 .key{fill:none;stroke:#000;stroke-width:.2}.here{fill:#bbb}.k{font-size:2px;text-anchor:middle;dominant-baseline:central}
@@ -162,6 +172,14 @@ def path_data(points):
     return "M" + "L".join(f"{x:.3f} {y:.3f}" for x, y in points)
 
 
+def plough_passes(plan):
+    """The plough passes of the plan as [(number, line)]: numbered from 1 in the natural order of the
+    pass ids, the number of export_guidance's PASS lines. Empty when the plan has none."""
+    passes = plan.passes
+    order = sorted(range(len(passes)), key=lambda i: common.natural_key(passes.id.iloc[i]))
+    return [(number, passes.geometry.iloc[i]) for number, i in enumerate(order, 1)]
+
+
 def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
     """One sheet as an SVG text, or None when the title block and the legend do not fit beside the map.
 
@@ -169,6 +187,8 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
     projection), legend ([(symbol index or None, code, text)] of the trees, or the notes as
     (False, "", text)), size (sheet width, height in mm), paper (text for the title block),
     scale (the N of 1:N), number (of this sheet, from 1), all_windows (see `windows`).
+    The sheet draws every line that the plan rips, rows and plough passes: the do-not-rip stretches
+    lie on those lines, so none is shown without its line.
     """
     width, height = size
     west, south, east, north = all_windows[number - 1]
@@ -197,18 +217,25 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
     out.append(drawn("boundary", shapely.intersection(plan.boundary.boundary, view)))
     out.extend(drawn("norip", shapely.intersection(g, view)) for g in plan.do_not_rip.geometry.values)
 
-    numbers = []
-    for r in plan.rows.itertuples():
-        pieces = [to_sheet(shapely.get_coordinates(g)) for g in line_parts(shapely.intersection(r.geometry, view))]
+    def numbered(css, label_css, label, geometry):
+        """One line of the plan, with its label just inside both ends of every piece on this sheet."""
+        pieces = [to_sheet(shapely.get_coordinates(g)) for g in line_parts(shapely.intersection(geometry, view))]
         if pieces:
-            out.append(f'<path class="row" d="{"".join(path_data(c) for c in pieces)}"/>')
+            out.append(f'<path class="{css}" d="{"".join(path_data(c) for c in pieces)}"/>')
         for c in pieces:
-            for end, towards in ((c[0], c[1]), (c[-1], c[-2])):      # the number sits just inside each end
+            for end, towards in ((c[0], c[1]), (c[-1], c[-2])):
                 u = towards - end
                 u = u / (math.hypot(*u) or 1.0)
                 up = np.array([u[1], -u[0]]) if u[0] >= 0 else np.array([-u[1], u[0]])
                 x, y = end + 2.2 * u + 1.8 * up
-                numbers.append(f'<text class="no" x="{x:.3f}" y="{y:.3f}">{r.row_no}</text>')
+                numbers.append(f'<text class="{label_css}" x="{x:.3f}" y="{y:.3f}">{label}</text>')
+
+    numbers = []
+    passes = plough_passes(plan)
+    for no, geometry in passes:      # under the rows: the light lines first
+        numbered("pass", "pn", f"P{no}", geometry)
+    for r in plan.rows.itertuples():
+        numbered("row", "no", r.row_no, r.geometry)
         start = shapely.get_point(r.geometry, 0)
         if view.covers(start):
             (x, y), = to_sheet([(start.x, start.y)])
@@ -268,6 +295,9 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
           else "Tree row, with its row number at both ends")
     entry(lambda x, y: f'<circle class="start" cx="{x:.1f}" cy="{y:.1f}" r="1.8"/>',
           "Start of line" if ripping else "Start of row (tree 1)")
+    if passes:
+        entry(stroke("pass"), f"Plough pass between the {'lines' if ripping else 'rows'}: P and its number at "
+                              "both ends")
     entry(stroke("norip"), "Do not rip: lift the plough here" if ripping else "Do not rip")
     for index, code, words in legend:
         if index is False:
@@ -325,6 +355,10 @@ def main(argv=None):
         trees = plan.trees()
         species = (None if plan.use == "subsoiling"     # no trees; files of an earlier tree plan may still lie there
                    else read_species(Path(a.species) if a.species else plan.folder / "result", plan.name, trees))
+        if species is None and a.species and plan.use != "subsoiling":
+            raise PlanError(f"--species {a.species} is no folder with {plan.name}-species.csv, the species file of "
+                            "this plan. Give the folder that assign_species wrote, or leave --species out to "
+                            "draw plain dots.")
         xy = list(zip(trees.x.tolist(), trees.y.tolist()))
         if species is None:
             marks = [(x, y, None, "") for x, y in xy]
@@ -340,7 +374,10 @@ def main(argv=None):
             if empty:
                 legend.append((False, "", f"{empty} position{'' if empty == 1 else 's'} left empty (not drawn)"))
 
-        corners = np.array([plan.boundary.bounds, plan.rows.total_bounds], dtype=float)
+        # The sheets are laid out around everything that is drawn: the land, the rows and the plough passes.
+        pass_count = len(plan.passes)
+        corners = np.array([plan.boundary.bounds, plan.rows.total_bounds]
+                           + ([plan.passes.total_bounds] if pass_count else []), dtype=float)
         bounds = (*np.nanmin(corners[:, :2], axis=0), *np.nanmax(corners[:, 2:], axis=0))
 
         def arrange(name, portrait):
@@ -387,6 +424,9 @@ def main(argv=None):
     except PlanError as error:
         return plan_io.fail(error)
     print(f"{plan.label}: scale 1:{scale:g} on {paper}, {len(sheets)} sheet{'' if len(sheets) == 1 else 's'}.")
+    if pass_count:
+        print(f"{pass_count} plough pass{'' if pass_count == 1 else 'es'} between the rows: broken lines, "
+              f"P1{f' to P{pass_count}' if pass_count > 1 else ''} (the PASS numbers of export_guidance).")
     if species is None and len(trees):
         print("Species are not assigned: the trees are plain dots.")
     print(f"Print at 100 % (actual size, not fit to page) and measure the scale bar with a ruler. Drawing: {target}")
