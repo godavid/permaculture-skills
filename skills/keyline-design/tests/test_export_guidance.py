@@ -24,6 +24,7 @@ from shapely import LineString
 import export_guidance
 import plan_io
 from plan_folder import finished_plan, record_files
+from test_draw_planting import land, write_species
 
 # SHA-256 of the schema files as published on isobus.net, read on 2027-01-01.
 XSD = {"ISO11783_TaskFile_V4-3.xsd": "7c95235f8d2bb36e16284e90e2520c0ef05883a01c451acb4c01cd234b5352b8",
@@ -591,3 +592,216 @@ def test_a_link_in_the_place_of_a_working_folder_is_not_followed(project, tmp_pa
     assert snapshot(outside) == {"README.txt": b"mine"}
     assert target(folder).is_dir() and not target(folder).is_symlink()
     assert not list((folder / "result").glob(".long-guidance*"))
+
+
+# --- The options of the field outputs: --year, --species, --cross-marks ------------------------------------
+
+# SHA-256 over the whole guidance folder of `mixed_plan` with a do-not-rip stretch, written by the tool as it
+# was before these options came (see `folder_digest`).
+FOLDER_BEFORE = {"default": "8d868dff0ee52d7ff3c24fd32300fb1a7d2590f9e4d9a58c28b9494adb429cc2",
+                 "version 3, cut rows": "13512d29517b5306207ecf184057f1eb6eaf2c255ce2edaad59ebf954dbc78a6"}
+
+
+def folder_digest(folder):
+    """One checksum of every file name and every byte of a folder. The dBASE header carries the day of
+    writing in its bytes 1 to 3: they are left out."""
+    digest = hashlib.sha256()
+    for file in sorted(f for f in folder.rglob("*") if f.is_file()):
+        content = file.read_bytes()
+        if file.suffix == ".dbf":
+            content = content[:1] + content[4:]
+        digest.update(file.relative_to(folder).as_posix().encode() + b"\0" + hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def test_without_the_new_options_the_folder_keeps_its_bytes(project):
+    folder = mixed_plan(project, do_not_rip=[LineString([(50, 110), (50, 115)])])
+    assert export(folder) == 0
+    found = {"default": folder_digest(target(folder))}
+    assert export(folder, "--isoxml-version", "3", "--cut-rows") == 0
+    found["version 3, cut rows"] = folder_digest(target(folder))
+    assert found == FOLDER_BEFORE
+    assert [f.name for f in (folder / "result").iterdir() if f.is_dir()] == ["long-guidance"]
+
+
+def marks_of(folder, plan, name="long"):
+    """The cross marks of the Shapefile, in the plan's projection: the frame, with the lines re-projected."""
+    frame = gpd.read_file(target(folder, name) / "shapefile" / "marks.shp")
+    assert frame.crs.to_epsg() == 4326 and set(frame.columns) == {"Name", "row_no", "tree", "geometry"}
+    frame["geometry"] = [LineString(projected(plan, shapely.get_coordinates(g))) for g in frame.geometry]
+    return frame
+
+
+def test_cross_marks_cross_their_row_at_the_tree_place(project, capsys):
+    folder = mixed_plan(project)
+    assert export(folder, "--cross-marks", "3") == 0
+    plan = plan_io.load(folder)
+    trees = plan.trees()
+    marks = marks_of(folder, plan)
+    assert all((target(folder) / "shapefile" / f"marks{part}").is_file() for part in SHAPEFILE_PARTS)
+    assert len(marks) == len(trees) > 50
+    assert list(zip(marks.row_no, marks.tree)) == list(zip(trees.row_no, trees.tree))
+    assert marks.Name.is_unique and marks.Name.iloc[0] == "ROW001T001"
+    rows = dict(zip(plan.rows.row_no, plan.rows.geometry))
+    for mark, t in zip(marks.itertuples(), trees.itertuples()):
+        place = shapely.Point(t.x, t.y)
+        assert mark.geometry.length == pytest.approx(3.0, abs=0.001)
+        assert mark.geometry.interpolate(0.5, normalized=True).distance(place) <= 0.001
+        # Where the mark meets its row: the crossing, or the end of the row for a tree that stands on it.
+        meeting = shapely.shortest_line(mark.geometry, rows[t.row_no])
+        assert meeting.length <= 0.001 and shapely.Point(meeting.coords[1]).distance(place) <= 0.01
+    info = summary(folder)
+    assert info["marks"]["count"] == len(trees) and info["marks"]["length_m"] == 3.0
+    assert info["marks"]["flagged"] == []
+    readme = (target(folder) / "README.txt").read_text(encoding="utf-8")
+    for text in (readme, info["marks"]["note"]):
+        assert "left out of ISOXML" in text and "not tried on a real display" in text
+    assert "marks" in readme and f"{len(trees)} cross marks" in capsys.readouterr().out
+    for bad in ("0", "-1", "long", "inf"):
+        assert export(folder, "--cross-marks", bad) == 1
+    assert "--cross-marks" in capsys.readouterr().err
+
+
+def test_cross_marks_change_no_byte_of_the_task_data_and_the_rows(project, tmp_path):
+    folder = mixed_plan(project, do_not_rip=[LineString([(50, 110), (50, 115)])])
+    assert export(folder, "--out", str(tmp_path / "plain")) == 0
+    assert export(folder, "--out", str(tmp_path / "marked"), "--cross-marks", "2") == 0
+    plain, marked = tmp_path / "plain" / "long-guidance", tmp_path / "marked" / "long-guidance"
+    files = sorted(f.relative_to(plain) for f in plain.rglob("*") if f.is_file())
+    assert {f.relative_to(marked) for f in marked.rglob("*") if f.is_file()} - set(files) == {
+        Path("shapefile") / f"marks{part}" for part in SHAPEFILE_PARTS}
+    same = [f for f in files if (plain / f).read_bytes() == (marked / f).read_bytes()]
+    assert set(files) - set(same) == {Path("README.txt"), Path("guidance.json")}
+    assert Path("rows/TASKDATA/TASKDATA.XML") in same and Path("passes/TASKDATA/TASKDATA.XML") in same
+    assert all(Path("shapefile") / f"rows{part}" in same for part in SHAPEFILE_PARTS)
+    for kind in ("rows", "passes"):
+        assert b"T001" not in (marked / kind / "TASKDATA" / "TASKDATA.XML").read_bytes()
+
+
+def test_marks_that_touch_a_row_or_leave_the_land_are_written_printed_and_listed(project, capsys):
+    p = project("a")
+    land(p, -20, 96, 140, 200)
+    folder = finished_plan(p, [line(100), line(104, 0, 60)], tree_spacing_m=5.0)
+    assert export(folder, "--cross-marks", "10") == 0
+    plan = plan_io.load(folder)
+    trees = plan.trees()
+    marks = marks_of(folder, plan)
+    assert len(marks) == len(trees) == 25 + 13      # a flagged mark is written like every other
+    # The same list, made here: the rows run east, so a mark runs 5 m north and 5 m south of its tree.
+    expected = {}
+    for t in trees.itertuples():
+        own = LineString([(t.x, t.y - 5.0), (t.x, t.y + 5.0)])
+        flags = [f"touches row {r.row_no}" for r in plan.rows.itertuples()
+                 if r.row_no != t.row_no and own.intersects(r.geometry)]
+        flags += [] if plan.boundary.covers(own) else ["leaves the land"]
+        if flags:
+            expected[f"ROW{t.row_no:03d}T{t.tree:03d}"] = (t.row_no, t.tree, flags)
+    assert len(expected) == 25 + 13 and expected["ROW001T020"][2] == ["leaves the land"]
+    assert expected["ROW001T001"][2] == ["touches row 2", "leaves the land"]
+    assert expected["ROW002T013"][2] == ["touches row 1"]
+    flagged = summary(folder)["marks"]["flagged"]
+    assert {x["name"]: (x["row_no"], x["tree"], x["flags"]) for x in flagged} == expected
+    printed = capsys.readouterr().out
+    readme = (target(folder) / "README.txt").read_text(encoding="utf-8")
+    for name, (_, _, flags) in expected.items():
+        assert f"{name}: {', '.join(flags)}" in printed and f"{name}: {', '.join(flags)}" in readme
+
+
+def year_plan(project):
+    """Four rows of 13 trees and two plough passes; rows 1 and 3 are planted in 2027."""
+    folder = finished_plan(project("a"), [line(100), line(125), curve(150), line(175)], tree_spacing_m=10.0,
+                           passes=[curve(112.5), curve(137.5)])
+    write_species(folder, ["OAK", "WAL"] * 26, {"OAK": "Oak", "WAL": "Walnut"},
+                  years={1: "2027", 2: "2028", 3: "2027", 4: "2029"})
+    return folder
+
+
+def test_year_exports_only_the_rows_of_that_year_with_their_names(project, capsys):
+    folder = year_plan(project)
+    assert export(folder, "--year", "2027") == 0
+    assert not target(folder).exists()      # a year never replaces the whole export
+    out = folder / "result" / "long-guidance-2027"
+    plan = plan_io.load(folder)
+    groups = ET.parse(out / "rows" / "TASKDATA" / "TASKDATA.XML").getroot().findall("./PFD/GGP")
+    assert [g.get("B") for g in groups] == ["ROW001", "ROW003"]
+    for group, number in zip(groups, (1, 3)):
+        assert_same_line(plan, positions(group.find("GPN/LSG")), plan.rows.geometry.iloc[number - 1])
+    rows = gpd.read_file(out / "shapefile" / "rows.shp")
+    assert rows.Name.tolist() == ["ROW001", "ROW003"] and rows.source.tolist() == ["K1-k0", "K1-k+2"]
+    passes = ET.parse(out / "passes" / "TASKDATA" / "TASKDATA.XML").getroot().findall("./PFD/GGP")
+    assert [g.get("B") for g in passes] == ["PASS001", "PASS002"]      # the plough passes stay
+    info = json.loads((out / "guidance.json").read_text(encoding="utf-8"))
+    assert info["year"] == "2027" and [x["row_no"] for x in info["rows"]["names"]] == [1, 3]
+    assert "2027" in (out / "README.txt").read_text(encoding="utf-8") and "2027" in capsys.readouterr().out
+
+    # With cross marks: only at the trees of the year's rows.
+    assert export(folder, "--year", "2029", "--cross-marks", "2") == 0
+    marks = gpd.read_file(folder / "result" / "long-guidance-2029" / "shapefile" / "marks.shp")
+    assert set(marks.row_no) == {4} and marks.tree.tolist() == list(range(1, 14))
+
+
+def test_a_position_left_empty_gets_no_mark(project, tmp_path, capsys):
+    folder = finished_plan(project("a"), [line(100), line(125)], tree_spacing_m=10.0)
+    assert export(folder, "--cross-marks", "2") == 0
+    assert len(gpd.read_file(target(folder) / "shapefile" / "marks.shp")) == 26
+    # Without a species file nobody knows which places stay empty: the output says so.
+    assert "No species file was read" in capsys.readouterr().out
+    write_species(folder, ["OAK", ""] * 13, {"OAK": "Oak"}, years={1: "2027", 2: "2028"})
+    for arguments, out, count in ((("--cross-marks", "2"), "long-guidance", 13),
+                                  (("--cross-marks", "2", "--year", "2027"), "long-guidance-2027", 7)):
+        assert export(folder, *arguments) == 0
+        marks = gpd.read_file(folder / "result" / out / "shapefile" / "marks.shp")
+        assert len(marks) == count and {(no, tree % 2) for no, tree in zip(marks.row_no, marks.tree)} <= {(1, 1), (2, 0)}
+        words = f"{13 if count == 13 else 6} positions that the species file leaves empty"
+        assert words in capsys.readouterr().out
+        assert words in (folder / "result" / out / "README.txt").read_text(encoding="utf-8")
+    assert export(folder, "--cross-marks", "2", "--species", str(tmp_path / "mistyped")) == 1
+    assert "long-species.csv" in capsys.readouterr().err
+    write_species(folder, ["OAK"] * 13 + [""] * 13, {"OAK": "Oak"}, years={1: "2027", 2: "2028"})
+    assert export(folder, "--cross-marks", "2", "--year", "2028") == 1      # no place to mark: no empty file is named
+    assert "every position" in capsys.readouterr().err and not (folder / "result" / "long-guidance-2028").exists()
+
+
+def test_a_yearly_draft_warns_of_an_earlier_whole_export(project, capsys):
+    p = project("a")
+    folder = finished_plan(p, [line(100)], tree_spacing_m=10.0)
+    assert export(folder) == 0
+    finished_plan(p, [line(105)], tree_spacing_m=10.0)      # the helper reads the recommended plan
+    write_species(folder, ["OAK"] * 13, {"OAK": "Oak"}, name="draft-long", years={1: "2027"})
+    finished_plan(p, [line(105)], ok=False, tree_spacing_m=10.0)
+    capsys.readouterr()
+    assert export(folder, "--plan", "long", "--draft", "--year", "2027") == 0
+    warning = next(text for text in capsys.readouterr().out.splitlines() if text.startswith("Warning"))
+    assert str(target(folder)) in warning
+
+
+def test_year_reads_the_species_folder_and_refuses_what_it_cannot_use(project, tmp_path, capsys):
+    folder = year_plan(project)
+
+    def refused(*arguments):
+        assert export(folder, *arguments) == 1
+        assert not [f for f in (folder / "result").iterdir() if f.is_dir()]
+        return capsys.readouterr().err
+
+    error = refused("--year", "2030")
+    assert "2030" in error and "2027, 2028, 2029" in error
+    assert "four digits" in refused("--year", "next")
+    assert "--year" in refused("--species", str(folder / "result"))      # the folder alone selects nothing
+    other = tmp_path / "species"
+    other.mkdir()
+    for file in (folder / "result").glob("long-*.csv"):
+        file.rename(other / file.name)
+    error = refused("--year", "2027")
+    assert "long-species.csv" in error
+    assert "long-species.csv" in refused("--year", "2027", "--species", str(tmp_path / "mistyped"))
+    assert export(folder, "--year", "2027", "--species", str(other)) == 0
+    shutil.rmtree(folder / "result" / "long-guidance-2027")
+
+    # Species of another drawing: the row numbers moved, so the years belong to other rows.
+    finished_plan(project("a"), [line(100), line(125), curve(150), line(175, 0, 130)], tree_spacing_m=10.0)
+    assert "another drawing" in refused("--year", "2027", "--species", str(other))
+    # Assigned without years.
+    write_species(folder, ["OAK"] * 53, {"OAK": "Oak"})
+    assert "no planting year exists" in refused("--year", "2027")
+    finished_plan(project("a"), [line(100)], use="subsoiling")
+    assert "no trees" in refused("--year", "2027")

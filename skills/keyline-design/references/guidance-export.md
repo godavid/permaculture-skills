@@ -9,7 +9,7 @@ paid and was not read. Try two rows first, and check one line on the ground befo
 
 ```bash
 bash <skill>/scripts/run.sh export_guidance <folder> [--plan <family or id>] [--draft] [--out <dir>] \
-    [--isoxml-version 4|3] [--cut-rows]
+    [--isoxml-version 4|3] [--cut-rows] [--year Y] [--species <dir>] [--cross-marks M]
 ```
 
 `<folder>` is the `--out` folder of `make_plan`. Exit codes: 0 written, 1 the input cannot be read or the
@@ -31,6 +31,7 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 | `shapefile/rows.*`, `passes.*` | The same lines: single 2D lines in EPSG:4326, fields `Name`, `id` (0 straight, 1 curve), `source` (id in the plan) |
 | `shapefile/boundary.*` | The outline of the land |
 | `shapefile/do_not_rip.*` | The do-not-rip stretches of the plan, when it has any |
+| `shapefile/marks.*` | Only with `--cross-marks M`: a line of M metres across the row at every tree place, fields `Name` (`ROW003T012` is tree 12 of row 3), `row_no`, `tree` |
 | `README.txt` | What the operator has to know, with the rows that touch a do-not-rip stretch |
 | `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the row or pass id behind each line name, `"tested_on_display": false` |
 
@@ -48,6 +49,17 @@ characters, and start with three letters: Deere renames a second line of the sam
 and Trimble Ag Software wants at least three leading letters in the name of a landmark line
 [vendor distributor, [Shapefile import manual](https://annex.nikon-trimble.co.jp/agri/tas/pdf/manual/99_Other/00_Shapefile_import.pdf)].
 The numbers belong to one drawing of one plan; `guidance.json` holds the drawing's fingerprint.
+
+One planting year. `--year 2027` exports only the rows that `<name>-species.csv` gives to that year (`years` in the
+[species file](site-file.md#species-are-a-file-of-their-own)), into `<name>-guidance-2027/`. The rows keep the names of
+the whole plan. The plough passes all stay.
+
+Cross marks. `--cross-marks 2` writes short lines at the tree places for a crew that marks or digs. They are in
+`shapefile/marks.*` only: how displays treat hundreds of short ISOXML lines is not known, so they are left out there.
+A position that
+the species file leaves empty gets no mark. Without a species file every tree place gets one: assign the species first
+if some places stay empty. Nobody has tried the marks on a real display yet. A mark that touches another row or leaves the land is written like
+the others and listed in `README.txt` and `guidance.json`.
 
 ## Safety rules
 
