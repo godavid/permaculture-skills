@@ -92,6 +92,21 @@ they are better than what a good designer draws by hand, or that they save any w
 Before you dig or plant, check the levels on site, look for buried pipes and cables, and ask about permits. Try one group of
 rows first.
 
+## Similar projects
+
+The tools below start from a height map and answer different questions about the same hillside.
+
+| If you want to... | Try |
+|---|---|
+| Trace a line at a chosen grade between a valley and a ridge in QGIS | [TopoDrain](https://github.com/wickit7/topo-drain-plugin) |
+| Compare starting lines, generate offsets and export points for a GNSS receiver in QGIS | [Basdonax Keyline from DEM](https://github.com/asoto59g/basdonax_keyline_from_dem) |
+| Compare contour and parallel planting strips, then track field observations against model predictions | [Contour Alley Designer](https://github.com/viridisconservation/contour-alley-designer) |
+| Explore possible starting contours along valleys or ridges in R | [Rkeyline](https://github.com/Lenaelu/Rkeyline) |
+| Inspect terrain quality and explore keypoints on a web map | [Keyline Studio](https://github.com/jose2505207-eng/keyline-studio) |
+
+When comparing layouts, use the same boundary and exclusions. Check the gaps between rows, the tightest bends
+and where each row slopes towards a valley. A level starting line can have steep parallel rows.
+
 ## Help us make it better
 
 You do not have to be a programmer. A place where the plan came out wrong is as useful as code:
