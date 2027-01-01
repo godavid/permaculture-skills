@@ -38,7 +38,7 @@ EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still 
 MAX_CELLS = 30_000
 
 
-def task(folder, soil, rain_mm, minutes):
+def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
     """The simulator's task for one design folder. Paths are relative to that folder."""
     plan = json.loads((folder / "result" / "plan.json").read_text(encoding="utf-8"))
     if plan["sketch"] or not plan["plans"]:
@@ -56,6 +56,10 @@ def task(folder, soil, rain_mm, minutes):
         "k_mm_h": k * 10, "suction_mm": round(suction * 10 * porosity * share, 2), "outer_fraction": 0,
         "dt_s": 5, "after_rain_s": 3600, "microrelief_mm": 2, "manning": 0.24, "width_m": 0.4,
         "cross_section_m2": 0.01, "multiplier": 2, "conducts": True, "strip_n": 0.12} for name, share in EMPTY_PORES.items()}
+    if sensitivity:
+        for name in EMPTY_PORES:
+            states[name + "-slot"] = dict(states[name], multiplier=1.)
+            states[name + "-none"] = dict(states[name], multiplier=1., cross_section_m2=0., conducts=False)
     third = minutes * 20
     rains = {"storm": {"role": "search", "starts": "2000-01-01T00:00:00Z", "source": "design storm, invented",
                        "rain": [[third, rain_mm / 6], [third, rain_mm * 2 / 3], [third, rain_mm / 6]]}}
@@ -82,19 +86,44 @@ def table(outcome, titles, soil, rain_mm, minutes):
     for state in EMPTY_PORES:
         case = f"{state}.storm"
         lines += [f"## {state.capitalize()} soil at the start", "",
-                  "| Plan | Soaked in | More than without ripping | Left the land | Driest quarter | Unevenness | Highest outflow |",
-                  "|---|---:|---:|---:|---:|---:|---:|"]
+                  "| Plan | Soaked in | More than without ripping | Ripped length | Gain per km | Left the land | Driest quarter | Unevenness | Highest outflow |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for p in outcome["plans"]:
             c, b = p["cases"][case], base["cases"][case]
             more = c["infiltration_m3"] - b["infiltration_m3"]
-            lines.append(f"| {titles.get(p['id'], 'No ripping')} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
-                         f"{'–' if p is base else f"{more:+.1f} m³ ({more / b['infiltration_m3']:+.1%})"} | {c['outflow_m3']:.0f} m³ | "
+            length = c["subsoiling_m"]
+            gain = "–" if p is base else f"{more:+.1f} m³"
+            if p is not base and b["infiltration_m3"] > 0:
+                gain += f" ({more / b['infiltration_m3']:+.1%})"
+            per_km = f"{more * 1000 / length:+.2f} m³/km" if length > 0 else "–"
+            name = "No ripping" if p is base else titles.get(p["id"], p["id"])
+            lines.append(f"| {name} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
+                         f"{gain} | {length:,.0f} m | {per_km} | {c['outflow_m3']:.0f} m³ | "
                          f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
         lines.append("")
+        slot, off = f"{state}-slot.storm", f"{state}-none.storm"
+        if slot in base["cases"]:
+            lines += ["### Does the gain depend on faster infiltration?", "",
+                      "Extra water soaked in relative to untreated land in each run. With the slot alone, water can "
+                      "still collect and move along the slot. With both effects off, the gain should be zero.", "",
+                      "| Plan | Slot and faster infiltration | Slot alone | Both effects off |",
+                      "|---|---:|---:|---:|"]
+            for p in outcome["plans"]:
+                if p is base:
+                    continue
+                gains = [p["cases"][key]["infiltration_m3"] - base["cases"][key]["infiltration_m3"]
+                         for key in (case, slot, off)]
+                lines.append(f"| {titles.get(p['id'], p['id'])} | " +
+                             " | ".join(f"{g:+.3f} m³" for g in gains) + " |")
+            lines += ["", "If the advantage disappears or reverses with the slot alone, check the effect of ripping "
+                      "on infiltration in the field before relying on it.", ""]
     return "\n".join(lines + [
         f"Computed on {outcome['cell_m']:g} m cells. **Soaked in** is the average over the whole land. **Driest quarter** is the average of the quarter of the land "
         "that got the least. **Unevenness** is the relative scatter between squares: lower is more even.", "",
-        "Assumed, not measured: soil values are averages for the texture class; a ripped strip is 0.4 m wide, takes in "
+        "**Gain per km** divides the change in water soaked in across the whole site by the kilometres actually "
+        "ripped in the model. A plan with more ripping can gain more water in total but less per kilometre. "
+        "A dash marks a missing comparison or a zero denominator.", "",
+        "In the main comparison, soil values are averages for the texture class; a ripped strip is 0.4 m wide, takes in "
         "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water. "
         "The stretches that the plan marks as \"do not rip\" are left unripped.", "",
         "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
@@ -107,6 +136,8 @@ def main(argv=None):
     ap.add_argument("--rain", type=float, default=40, help="depth of the storm in mm (default 40)")
     ap.add_argument("--minutes", type=float, default=60, help="length of the storm (default 60)")
     ap.add_argument("--maps", action="store_true", help="also write GeoTIFF maps per plan")
+    ap.add_argument("--sensitivity", action="store_true",
+                    help="also test the slot alone and both ripping effects off (three times as many cases)")
     ap.add_argument("--out", type=Path, required=True, help="new folder for the results")
     a = ap.parse_args(argv)
     out = a.out.resolve()
@@ -115,7 +146,7 @@ def main(argv=None):
             raise ValueError("Rain must be 1 to 500 mm and the storm 5 to 2880 minutes.")
         if not (a.folder / "result" / "plan.json").is_file():
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
-        k, titles = task(a.folder, a.soil, a.rain, a.minutes)
+        k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
             simulate.run_it(k, out, maps=a.maps)
