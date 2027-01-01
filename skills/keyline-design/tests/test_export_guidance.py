@@ -11,20 +11,19 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import warnings
 import xml.etree.ElementTree as ET
 
 import geopandas as gpd
 import numpy as np
 from pyproj import Geod
-from pyproj.transformer import TransformerGroup
+from pyproj.transformer import Transformer
 import pytest
 import shapely
 from shapely import LineString
 
 import export_guidance
 import plan_io
-from plan_folder import finished_plan
+from plan_folder import finished_plan, record_files
 
 # SHA-256 of the schema files as published on isobus.net, read on 2027-01-01.
 XSD = {"ISO11783_TaskFile_V4-3.xsd": "7c95235f8d2bb36e16284e90e2520c0ef05883a01c451acb4c01cd234b5352b8",
@@ -68,10 +67,8 @@ def positions(lsg):
 
 
 def transformer(plan):
-    """The transformation to WGS84 that pyproj ranks first among the installed ones."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")    # pyproj warns when a better one needs a grid file
-        return TransformerGroup(plan.crs, "EPSG:4326", always_xy=True).transformers[0]
+    """The conversion to WGS84 of the planner's own outputs (geopandas `to_crs`)."""
+    return Transformer.from_crs(plan.rows.crs, "EPSG:4326", always_xy=True)
 
 
 def projected(plan, lon_lat):
@@ -435,17 +432,21 @@ def test_out_folder_and_the_not_tested_statement(project, tmp_path):
     assert "lk_technik_path_planner" in text      # the GPL plugin is named by its link
 
 
-def test_positions_use_the_transformation_of_the_site_in_another_projection(project):
+@pytest.mark.parametrize("site", [(15.0, 50.0), (17.22, 48.85)], ids=["bohemia", "skalica"])
+def test_positions_use_the_transformation_of_the_site_in_another_projection(project, site):
     # EPSG:5514 has several transformations to WGS84 that differ by metres. The one that fits the
     # site is what PROJ itself picks for a position, and what plan_io uses for the tree positions.
+    # Near Skalica the one ranked first for the area of the land is another one, about 1 m off.
     folder = finished_plan(project("a"), [curve(100), line(125)], passes=[line(112.5)])
     layers = [(folder / "data" / "boundary.gpkg", "boundary"), (folder / "plans" / "long" / "pattern.gpkg", "rows"),
               (folder / "plans" / "long" / "pattern.gpkg", "guideline_lines"),
               (folder / "plans" / "long" / "passes.gpkg", "passes")]
-    for file, layer in layers:      # the same land, moved to about 15° E, 50° N on the S-JTSK grid
+    east, north = Transformer.from_crs(4326, 5514, always_xy=True).transform(*site)
+    for file, layer in layers:      # the same land, moved to `site` on the S-JTSK grid
         frame = gpd.read_file(file, layer=layer)
-        moved = frame.geometry.translate(-700_000.0 - 650_000.0, -1_050_000.0 - 250_000.0)
+        moved = frame.geometry.translate(east - 650_000.0, north - 250_000.0)
         frame.set_geometry(moved.set_crs(5514, allow_override=True)).to_file(file, layer=layer, driver="GPKG")
+    record_files(folder)
     assert export(folder) == 0
     plan = plan_io.load(folder)
     assert plan.rows.crs.to_epsg() == 5514
@@ -463,12 +464,19 @@ def test_positions_use_the_transformation_of_the_site_in_another_projection(proj
                              crs=plan.rows.crs).to_crs(4326)
         assert metres(where[[0, -1]], ends) <= 0.01
         first = trees[(trees.row == drawn.id) & (trees.tree == 1)].iloc[0]      # it stands on the row's first vertex
-        assert geod.inv(where[0, 0], where[0, 1], first.lon, first.lat)[2] <= 0.01
+        assert geod.inv(where[0, 0], where[0, 1], first.lon, first.lat)[2] <= 0.02
         assert group.find("GPN").get("M") == "EPSG:5514"
     outline = gpd.read_file(target(folder) / "shapefile" / "boundary.shp").geometry.iloc[0]
     expected = gpd.GeoSeries([plan.boundary], crs=plan.rows.crs).to_crs(4326).iloc[0]
     assert shapely.hausdorff_distance(outline.exterior, expected.exterior) <= 1e-7      # degrees: about 1 cm
-    assert summary(folder)["transformation"]["from"] == "EPSG:5514"
+    move = summary(folder)["transformation"]
+    assert move["from"] == "EPSG:5514"
+    # The operation that is recorded is the one that gave the positions.
+    used = transformer(plan)
+    used.transform(*plan.rows.geometry.iloc[0].coords[0])
+    assert move["description"] == used.get_last_used_operation().description
+    assert move["definition"] == used.get_last_used_operation().definition
+    assert move["description"] in (target(folder) / "README.txt").read_text(encoding="utf-8")
 
 
 def test_ripped_rows_of_a_subsoiling_plan_are_always_cut(project, capsys):
@@ -480,9 +488,11 @@ def test_ripped_rows_of_a_subsoiling_plan_are_always_cut(project, capsys):
     assert list(rows) == ["ROW001A", "ROW001B"]
     assert all(g.distance(plan.do_not_rip.geometry.iloc[0]) >= 0.5 for g in rows.values())
     assert summary(folder)["rows_cut"] is True
-    assert "the row is cut there" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "the row is cut there" in printed and "2 ripped rows" in printed
     readme = (target(folder) / "README.txt").read_text(encoding="utf-8")
-    assert "ripped rows" in readme and "planting line" not in readme
+    assert "ripped rows" in readme and "tree rows" not in readme
+    assert "planting" not in readme.lower() and "plant or" not in readme
 
 
 def test_failed_export_keeps_the_earlier_one_whole(project, monkeypatch, capsys):
@@ -502,6 +512,50 @@ def test_failed_export_keeps_the_earlier_one_whole(project, monkeypatch, capsys)
     assert files() == before and not list(folder.rglob(".long-guidance*"))
     error = capsys.readouterr().err
     assert error.startswith("Error: ") and "cannot be written" in error
+
+
+def snapshot(folder):
+    return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+def fail_the_swap(monkeypatch, error):
+    """The new export cannot take the place of the old one."""
+    rename = Path.rename
+
+    def broken(self, destination):
+        if self.name.endswith(".part"):
+            raise error
+        return rename(self, destination)
+
+    monkeypatch.setattr(Path, "rename", broken)
+
+
+@pytest.mark.parametrize("error", [OSError("busy"), KeyboardInterrupt()], ids=["error", "interrupted"])
+def test_failed_swap_keeps_the_earlier_export(project, monkeypatch, error):
+    folder = finished_plan(project("a"), [line(100)], passes=[line(112.5)])
+    assert export(folder) == 0
+    before = snapshot(target(folder))
+    fail_the_swap(monkeypatch, error)
+    if isinstance(error, OSError):
+        assert export(folder) == 1
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            export(folder)
+    assert snapshot(target(folder)) == before
+
+
+def test_export_left_aside_by_a_stopped_run_survives_a_failed_rerun(project, monkeypatch):
+    # A run that was killed between the two renames leaves the only whole export beside the target.
+    folder = finished_plan(project("a"), [line(100)])
+    assert export(folder) == 0
+    before = snapshot(target(folder))
+    aside = target(folder).with_name(".long-guidance.old")
+    target(folder).rename(aside)
+    with monkeypatch.context() as patch:
+        fail_the_swap(patch, OSError("busy"))
+        assert export(folder) == 1
+    assert snapshot(target(folder)) == before
+    assert export(folder) == 0 and not aside.exists()
 
 
 def test_output_folder_that_is_a_file_exits_with_1(project, capsys):

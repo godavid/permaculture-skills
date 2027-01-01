@@ -26,7 +26,7 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 
 | File | Content |
 |---|---|
-| `rows/TASKDATA/TASKDATA.XML` | The tree rows as ISOXML task data |
+| `rows/TASKDATA/TASKDATA.XML` | The tree rows (in a subsoiling plan: the ripped rows) as ISOXML task data |
 | `passes/TASKDATA/TASKDATA.XML` | The plough passes, when the plan has any |
 | `shapefile/rows.*`, `passes.*` | The same lines: single 2D lines in EPSG:4326, fields `Name`, `id` (0 straight, 1 curve), `source` (id in the plan) |
 | `shapefile/boundary.*` | The outline of the land |
@@ -35,7 +35,9 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 | `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the plan id behind each line name, `"tested_on_display": false` |
 
 A second run replaces the whole folder of the same name, so no line of an earlier drawing stays in it; when the
-new export cannot be written, the earlier folder stays as it was. A draft
+new export cannot be written, the earlier folder stays as it was. The new export is built in
+`.<name>-guidance.part` and then takes the place of the old one; a run that is stopped during that step can leave the
+earlier export in `.<name>-guidance.old`, which is removed only after a newer one is in place. A draft
 goes to `draft-<name>-guidance`: when `<name>-guidance` of an earlier, passed drawing is still there, the export
 prints a warning and leaves that folder as it is.
 
@@ -185,9 +187,11 @@ format facts above were cross-read in that plugin; none of its code is used here
 2. **Long lists.** Dozens or hundreds of single lines may be slow, cut short or refused. No limit is published.
 3. **Datum offset.** All lines move together if the plan, the transformation and the correction signal of the
    tractor use different reference frames. `EPSG:4326` in a file does not reveal this [inference from general
-   geodesy, not from a source above]. The export prints the transformation that PROJ ranks first for the area of
-   the boundary and records it in `guidance.json`, with its stated accuracy; when a more accurate one needs a
-   grid file that is not installed, it says so. Compare one surveyed point on the ground.
+   geodesy, not from a source above]. The export converts positions with the same call as the planner's tree table,
+   KML and GPX (pyproj, no area given: PROJ picks the operation for each position), so one point of the plan has the
+   same latitude and longitude in all of them [choice]. It prints the operation used on this land and records it in
+   `guidance.json`, with its stated accuracy; when a more accurate one needs a grid file that is not installed, it
+   says so. Compare one surveyed point on the ground.
 4. **Resampling.** A display may smooth or thin a curve.
 5. **Version 3** carries no "do not copy" mark at all.
 6. **Curves as a Shapefile** are rejected as guidance lines by Trimble Ag Software; Deere, Topcon and Raven are

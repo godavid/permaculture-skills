@@ -182,16 +182,44 @@ def take_place(new, target):
     """Put the folder `new` in the place of `target`: no line of an earlier drawing stays there, and
     when it cannot be done, the earlier folder stays whole."""
     old = target.with_name(f".{target.name}.old")
-    shutil.rmtree(old, ignore_errors=True)
+    # A run that was stopped between the two renames left the only whole export in `old`: it is
+    # removed only when something newer stands in `target`.
     if target.exists():
+        shutil.rmtree(old, ignore_errors=True)
         target.rename(old)
     try:
         new.rename(target)
-    except OSError:
+    except BaseException:
         if old.exists():
             old.rename(target)
         raise
     shutil.rmtree(old, ignore_errors=True)
+
+
+def transformation(transformer, crs, boundary):
+    """The datum transformation(s) that `transformer` uses on this land, and whether a better one is
+    not installed.
+
+    Where several exist, PROJ picks one for each position by the area it is made for; the positions
+    asked here are a point of the land and the corners of the box around it."""
+    x0, y0, x1, y1 = boundary.bounds
+    inner = boundary.representative_point()
+    used = {}
+    for x, y in ((inner.x, inner.y), (x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        transformer.transform(x, y)
+        operation = transformer.get_last_used_operation()
+        used.setdefault(operation.definition, operation)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")    # a missing grid file is reported in our own words
+        area = AreaOfInterest(*transformer.transform_bounds(x0, y0, x1, y1))
+        group = TransformerGroup(crs, "EPSG:4326", always_xy=True, area_of_interest=area)
+    accuracy = [x.accuracy for x in used.values()]
+    return {"from": crs.to_string(), "to": "EPSG:4326",
+            "description": "; ".join(x.description for x in used.values()),
+            "definition": "; ".join(used),
+            "accuracy_m": max(accuracy) if min(accuracy) >= 0 else None,
+            "best_available": bool(group.best_available),
+            "not_installed": [operation.name for operation in group.unavailable_operations]}
 
 
 def readme(plan, version, sets, flagged, dropped, cut_rows, move):
@@ -201,7 +229,8 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
         f"{plan.label}: guidance lines for a tractor (drawing {plan.fingerprint})",
         "",
         NOT_TESTED,
-        "Try it with two rows first, and check one line on the ground before you plant or rip.",
+        "Try it with two rows first, and check one line on the ground before you "
+        + ("rip." if ripped_rows else "plant or rip."),
         "",
     ]
     if plan.draft:
@@ -226,8 +255,9 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
         + ("." if ripped_rows else " so that nobody rips along a planting line."),
         "  2. Select every line by its name and drive on the line itself (track 0). The file asks the display not",
         "     to make parallel copies and not to lengthen the lines. A display may ignore that: never follow a copy.",
-        "  3. Before planting, drive to one surveyed point of the boundary and compare. A datum offset moves all",
-        "     lines together by the same amount.",
+        f"  3. Before {'ripping' if ripped_rows else 'planting'}, drive to one surveyed point of the boundary and "
+        "compare.",
+        "     A datum offset moves all lines together by the same amount.",
         "  If the display does not read ISOXML 4, run the export again with --isoxml-version 3. Version 3 carries",
         "  the bare lines only: the display alone decides whether it copies or lengthens them.",
         "  The Shapefile set is an exchange file for office software, not a file for the display. Zip the files of",
@@ -290,20 +320,10 @@ def main(argv=None):
         print(f"Error: {error}", file=sys.stderr)
         return error.code
     crs = plan.rows.crs
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")    # a missing grid file is reported below, in our own words
-        # Without the area PROJ ranks the transformation of the widest coverage first, not the one of the site.
-        site_box = Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform_bounds(*boundary.bounds)
-        group = TransformerGroup(crs, "EPSG:4326", always_xy=True, area_of_interest=AreaOfInterest(*site_box))
-    if not group.transformers:
-        print(f"Error: no transformation from {crs.to_string()} to WGS84 is installed.", file=sys.stderr)
-        return common.CODE_BAD_INPUT
-    transformer = group.transformers[0]
-    move = {"from": crs.to_string(), "to": "EPSG:4326", "description": transformer.description,
-            "definition": transformer.definition,
-            "accuracy_m": transformer.accuracy if transformer.accuracy >= 0 else None,
-            "best_available": bool(group.best_available),
-            "not_installed": [operation.name for operation in group.unavailable_operations]}
+    # One point gets the same longitude and latitude in every output of the skill: the planner's tree
+    # table, KML and GPX go through geopandas `to_crs(4326)`, which is this transformer.
+    transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    move = transformation(transformer, crs, boundary)
 
     def wgs84(xy):
         # 9 decimals of a degree (0.1 mm) is what the schema allows; the Shapefile gets the same numbers.
@@ -385,7 +405,8 @@ def main(argv=None):
     if stale:
         print(f"Warning: {left} holds the export of an earlier drawing that passed its checks. It is not "
               "this drawing: delete it, or do not load it by mistake.")
-    for kind, lines in (("rows", rows), ("plough passes", ripped)):
+    row_kind = "ripped rows" if plan.use == "subsoiling" else "rows"
+    for kind, lines in ((row_kind, rows), ("plough passes", ripped)):
         if lines:
             print(f"{len(lines)} {kind}, ISOXML version {a.isoxml_version}; the longest line has "
                   f"{max(len(x['lon_lat']) for x in lines)} points.")
