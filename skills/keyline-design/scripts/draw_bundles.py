@@ -555,13 +555,27 @@ def _free_runs(workable, v, s, p, free):
         yield start, end
 
 
-def _trimmed_segments(workable, v, step, lab):
-    """Two headlands facing the same exclusion must stay separate on the map."""
-    s, p = k.resample_again(v, step)
-    for code in CUT_CODES:
-        for start, end in _free_runs(workable, v, s, p, lab == code):
+def _trimmed_segments(ctx, v, lab, *, stat=None, new=None):
+    """Map each cut inside the same working area used for drawing, including infill."""
+    s, p = k.resample_again(v, ctx.P.step)
+    codes = CUT_CODES
+    if stat is not None:
+        # Count surviving tree rows and rip gaps too. Only new slots count conflicts.
+        codes = tuple(range(1 if new is not None else 2, 10)) + (RIP_CODES if ctx.P.fs else ())
+    for code in codes:
+        mask = lab == code
+        if new is not None:
+            mask &= new
+        if not mask.any():
+            continue
+        reason = "tight_slot" if code == 1 else LABEL[code]
+        if stat is not None:
+            stat[reason] = stat.get(reason, 0.0) + float(mask.sum()) * ctx.P.step
+        if code == 4 or code in RIP_CODES:
+            continue
+        for start, end in _free_runs(ctx.workable, v, s, p, mask):
             if end > start:
-                yield LABEL[code], substring(v, float(s[start]), float(s[end]))
+                yield reason, substring(v, float(s[start]), float(s[end]))
 
 
 def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=None, ends=None):
@@ -1058,18 +1072,8 @@ def wedge_fill(ctx, bundles, rows, P):
         for v, lab in labels:
             base = status[bundle_key]["label"].get((j, v.wkb))
             new = np.ones(len(lab), dtype=bool) if base is None else np.isin(base, NEW_BASE_LABELS)
-            s_, _ = k.resample_again(v, P.step)
-            for code in (1, 2, 3, 4, 5, 6, 7, 8, 9) + (RIP_CODES if P.fs else ()):
-                m = new & (lab == code)
-                if not m.any():
-                    continue
-                reason = "tight_slot" if code == 1 else LABEL[code]
-                stat[reason] = stat.get(reason, 0.0) + float(m.sum()) * P.step
-                if code == 4 or code in RIP_CODES:
-                    continue
-                for i0, i1 in k.runs(m):
-                    if i1 > i0:
-                        cut_list.append((bundle_key, -j, reason, substring(v, float(s_[i0]), float(s_[i1]))))
+            for reason, piece in _trimmed_segments(ctx2, v, lab, stat=stat, new=new):
+                cut_list.append((bundle_key, -j, reason, piece))
         return len(d)
 
     r = 0
@@ -1124,18 +1128,8 @@ def infill_bundles(ctx, main_lns, bundles, rows, infill, new_turn_areas, P, log)
         log(f"  {bundle_key} infill bundle (level {k.number(mark[i][0], 2)} m): {len(e['rows'])} pieces, "
               f"{k.number(e['length'], 0)} m")
         for j, v, lab in e["labels"]:
-            s_, _ = k.resample_again(v, P.step)
-            for code in (2, 3, 4, 5, 6, 7, 8, 9) + (RIP_CODES if P.fs else ()):
-                m = lab == code
-                if not m.any():
-                    continue
-                stat[LABEL[code]] = stat.get(LABEL[code], 0.0) + float(m.sum()) * P.step
-                if code == 4 or code in RIP_CODES:
-                    continue
-                for i0, i1 in k.runs(m):
-                    if i1 > i0:
-                        cut_list.append((bundle_key, -int(j), LABEL[code],
-                                    substring(v, float(s_[i0]), float(s_[i1]))))
+            for reason, piece in _trimmed_segments(ctx2, v, lab, stat=stat):
+                cut_list.append((bundle_key, -int(j), reason, piece))
     return stat, cut_list
 
 
@@ -2047,7 +2041,7 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     cut_recs, cut_geoms = [], []
     for kt in bundles:
         for j, v, lab in kt["labels"]:
-            for reason, piece in _trimmed_segments(workable, v, P.step, lab):
+            for reason, piece in _trimmed_segments(ctx, v, lab):
                 cut_recs.append({"block_id": kt["id"], "k": -int(j), "reason": reason, "length_m": piece.length})
                 cut_geoms.append(piece)
     for bundle_key, code_k, reason, g in infill_cut:

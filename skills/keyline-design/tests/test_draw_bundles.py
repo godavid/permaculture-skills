@@ -495,23 +495,29 @@ def test_headland_stops_at_exclusion_between_samples(project, l1):
     assert rows[0].bounds[0] >= x + P.turn_area
 
 
-def test_trimmed_segments_separate_the_two_headlands_at_one_exclusion(project):
+@pytest.mark.parametrize("mode", ["row", "infill", "new"])
+def test_trimmed_segments_separate_the_two_headlands_at_one_exclusion(project, mode):
     p = project("b")
     P = draw_bundles.parameters(p.cfg)
     line = k.level_geom(LineString([(-200, 250), (200, 250)]))
     _, xy = k.resample_again(line, P.step)
     i = len(xy) // 2
     x, y = (xy[i] + xy[i+1]) / 2
-    gap = box(x - .05, y - 2, x + .05, y + 2)
-    field = k.level_geom(box(-220, 10, 220, 490)).difference(gap)
+    gap = Polygon([(x, y + 2.99), (x - 5, y + 9), (x + 5, y + 9)])
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(gap).buffer(-3)
+    assert shapely.contains_xy(field, *xy.T).all() and not field.covers(line)
     ctx = draw_bundles.Environment(p.surface, field, [], P)
     labels = []
     rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [draw_bundles.Status(P.tight, foreign=False)], labels)
     assert len(rows) == 2 and len(turns) == 4
-    ends = [g for reason, g in draw_bundles._trimmed_segments(field, line, P.step, labels[0][1])
+    stat = {} if mode != "row" else None
+    new = np.ones(len(xy), dtype=bool) if mode == "new" else None
+    ends = [g for reason, g in draw_bundles._trimmed_segments(ctx, line, labels[0][1], stat=stat, new=new)
             if reason == "headland"]
     assert len(ends) == 4
-    assert all(g.disjoint(gap) for g in rows + turns + ends)
+    assert all(field.covers(g) for g in rows + ends)
+    if stat is not None:
+        assert stat["headland"] > 0 and stat["row_line"] > 0
 
 
 def test_between_samples_uses_the_actual_trace():
