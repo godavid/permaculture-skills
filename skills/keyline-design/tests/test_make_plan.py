@@ -187,7 +187,9 @@ def test_best_uses_existing_attempts_when_choosing_the_wide_layout(tmp_path, mon
         return {**drawing, "family": family, "rule": rule}
 
     monkeypatch.setattr(m, "draw", draw)
-    results = m.draw_all(m.Project(tmp_path), {}, workers=2)
+    project = m.Project(tmp_path)
+    project.fixed.add("guidelines.skew_pct")
+    results = m.draw_all(project, {}, workers=2)
     assert len(results) == 6  # only two styles per family when the geometry passes
     wide = [r for r in results if r["family"] == "wide"]
     assert len(wide) == 2 and all(r["rule"] == m.RUN_THROUGH for r in wide)

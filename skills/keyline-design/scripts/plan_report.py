@@ -151,14 +151,13 @@ def write(project, summary, drawings):
         source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
         p["files"] = exports(project, summary, p, folder, source)
+        lines = project.layer(source / "guidelines.gpkg", "start_lines")
+        used = project.config["decisions"]["guideline_directions"]["value"]
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")
-                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags) + "</g>")
-    if not summary["sketch"]:
-        lines = project.layer("base/guidelines.gpkg", "start_lines")
-        used = project.config["decisions"]["guideline_directions"]["value"]
-        svg.append(drawn("keyline", lines[lines.id.isin(used)].geometry.values))
+                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags)
+                   + drawn("keyline", lines[lines.id.isin(used)].geometry.values) + "</g>")
     svg.append(drawn("boundary", [land]))
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     if len(points):
@@ -245,6 +244,8 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
               ("Target spacing", lambda p: f"{p['spacing_m']:g} ± {p['layout']['tolerance_m']:g} m"),
+              ("Guide surface", lambda p: f"{p['skew_pct']:g}% fall away from valleys" if p["skew_pct"]
+               else "Level contours"),
               ("Within target / unmeasured",
                lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
               ("Closest rows, including tips",

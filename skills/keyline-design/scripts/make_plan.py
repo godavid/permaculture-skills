@@ -49,6 +49,7 @@ MIN_VALLEY_M = 150.0      # shorter valleys are served by a neighbour's keyline
 MAX_RISK = 0.10           # share of risky row length up to which long rows may be recommended
 TOO_RISKY = 0.25          # above this share no plan is recommended
 NEAR_LENGTH = 0.95        # comparable row length, within a family and between long and water
+TRIAL_SKEW_PCT = 0.2      # experimental fall per metre away from a valley, in percent
 LEVEL_PCT = 0.3           # a ripped line flatter than this is treated as level (inference, not a sourced limit)
 MACHINES = {              # width and turning radius in metres when the user does not know them
     "silvopasture": (3.0, 6.0), "orchard": (2.5, 5.0), "alley": (6.0, 9.0), "subsoiling": (3.0, 6.0)}
@@ -459,9 +460,9 @@ def choose_directions(project, expert):
     if not proposed:
         raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     project.decide("guideline_directions", proposed,
-                   "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
-                   "another level line adds the most row length. Every row is then measured, so the direction of the "
-                   "water is checked, not assumed."
+                   "Row groups start from contours through the chosen points, then from additional contours. "
+                   "A skew tilts the surface used to draw these contours. We measure each finished row "
+                   "on the original terrain to check the direction of the water."
                    + (" The lines are straightened (bundle.straightness_m), so they leave the level line in places and "
                       "fall more steeply there." if project.config["bundle"]["straightness_m"]["value"] else ""))
 
@@ -475,7 +476,7 @@ FAMILIES = {
              "towards a valley: do not rip there."),
     "water": ("Water first", "Rows are cut where a ripped line would run too steeply or lead water into a valley. "
               "More and shorter rows, more turning."),
-    "wide": ("Wider alleys", "The better of the other two layouts with one more machine pass between the rows. "
+    "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
              "Fewer trees, less work in the rows."),
 }
 FIT = ["--local", "--rim-offset-shift", "--new-turn-area"]
@@ -505,10 +506,15 @@ def plan_settings(project, a, rule, style, spacing):
 
 
 def draw(project, a, family, rule, style):
-    name = family + (f"-{style}" if style else "")
     spacing = a["spacing"] + (a["width"] if family == "wide" else 0)
-    config = project.write(f"config/{name}.toml", **plan_settings(project, a, rule, style, spacing))
+    settings = plan_settings(project, a, rule, style, spacing)
+    # Step 04 must still match the base project at precheck. The option then redraws its guides.
+    skew = settings.pop("guidelines__skew_pct", None)
+    name = family + (f"-{style}" if style else "") + ("-graded" if skew is not None else "")
+    config = project.write(f"config/{name}.toml", **settings)
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
+    if skew is not None:
+        command += ["--skew", skew]
     if spacing != a["spacing"]:    # the guidelines were checked with the project's own spacing
         command += ["--row-spacing", spacing]
     if a["between"]:
@@ -518,17 +524,19 @@ def draw(project, a, family, rule, style):
         s = json.loads((project.folder / f"plans/{name}/summary.json").read_text(encoding="utf-8"))
     except (SiteError, OSError):
         log = (project.folder / "logs" / f"plan-{name}.txt").read_text(encoding="utf-8").strip().splitlines()
-        return dict(id=name, family=family, ok=False, error=log[-1] if log else "the drawing step gave no result")
+        return dict(id=name, family=family, ok=False, skew_pct=skew if skew is not None else k.value(project.config, "guidelines.skew_pct"),
+                    error=log[-1] if log else "the drawing step gave no result")
     with project.gdal:
         rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
         water = water_check(project, f"plans/{name}")
     names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
     checks = {f: s["file_sha256"][f] for f in names}
-    if water["risk_share"]:
-        checks["no-rip.gpkg"] = hashlib.sha256((project.folder / "plans" / name / "no-rip.gpkg").read_bytes()).hexdigest()
+    for f in ["guidelines.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
+        checks[f] = hashlib.sha256((project.folder / "plans" / name / f).read_bytes()).hexdigest()
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
-                spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
+                spacing_m=spacing, skew_pct=s["adjustment"]["guidelines.skew_pct"],
+                tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
                 median_m=float(rows.length.median()), min_radius_m=min_radius(s["curve"]),
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
                 turning=s["coverage_share"]["headland_ratio"],
@@ -673,7 +681,7 @@ def layout_checks(project, plan):
 
 
 def draw_all(project, a, workers):
-    """Two styles for every family first; the smoother ones only where none passed."""
+    """Try smoother styles where none passed, then one optional water trial with a sloping guide."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
@@ -686,8 +694,21 @@ def draw_all(project, a, workers):
 
     with ThreadPoolExecutor(workers) as pool:
         family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
-        leader = recommend(best(results))[0]
+        initial = best(results)
+        leader = recommend(initial)[0]
         family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), CUT_FOR_WATER)})
+    water = next((r for r in initial if r["family"] == "water"), None)
+    if (water and (not water["ok"] or water["risk_share"] > 0) and "guidelines.skew_pct" not in project.fixed
+            and k.value(project.config, "guidelines.skew_pct") == 0
+            and all(k.value(project.config, key) >= TRIAL_SKEW_PCT for key in (
+                "guidelines.skew_margin_max_pct", "metrics.p90_max_pct", "metrics.max_max_pct"))):
+        rule = dict(CUT_FOR_WATER, guidelines__skew_pct=TRIAL_SKEW_PCT)
+        trial = draw(project, a, "water", rule, water["style"])
+        results.append(trial)
+        project.reasons.append(
+            f"We also tried a fall of {TRIAL_SKEW_PCT:g}% per metre away from the valley on the guide surface "
+            f"for {trial['id']}. This is an experiment. The slope along an actual row can differ."
+            + (" The trial produced no drawing." if not trial.get("rows") else ""))
     return results
 
 
@@ -735,7 +756,7 @@ def attempts(results, plans):
     def finite(value):
         return value if value is not None and math.isfinite(value) else None
 
-    return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")),
+    return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")), skew_pct=finite(r.get("skew_pct")),
                  geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
                  risk_share=finite(r.get("risk_share")), kept=r["id"] in kept) for r in results]
 
