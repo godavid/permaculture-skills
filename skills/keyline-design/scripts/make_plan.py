@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -36,6 +37,7 @@ from scipy.ndimage import map_coordinates
 import shapely
 from shapely.ops import substring
 
+import common as k
 import fetch_terrain
 import plan_report
 
@@ -286,6 +288,8 @@ class Project:
         self.config = tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))
         self.config["decisions"] = {}
         self.reasons = []
+        self.warnings = []
+        self.checked_stakes = {}
         self.fixed = set()    # settings that the expert fixed
         # Plans are drawn on several threads. On macOS a process started while another thread is inside
         # GDAL can hang for ever in PROJ's fork handler, so only one of the two may happen at a time.
@@ -403,11 +407,35 @@ def choose_directions(project, expert):
         "valley_shape": "The keyline on the map ends where its own valley ends.",
         "shared": "The keyline on the map runs on across the neighbouring valleys at the same height."}.get(length))
     lines = project.layer("base/guidelines.gpkg", "start_lines")
+    if lines.empty:
+        raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     lines = lines[(lines.type_name != "keyline") | (lines.variant == length)]
     keys = lines[lines.type_name == "keyline"]
     use = keys if len(keys) else lines
-    proposed = {r.id: r.proposed_direction for r in use.itertuples()}
-    proposed.update(expert.get("guideline_directions", {}))
+    # The keypoint can still seed a bundle even when its contour closes on itself.
+    # A single unusable automatic guide would prevent staking every other guide.
+    fixed = set(expert.get("keypoints", []))
+    manual = expert.get("guideline_directions", {})
+    proposed, unfit = {}, {}
+    for r in use.itertuples():
+        if r.source_id in fixed or r.id in manual or k.simple_open_line(r.geometry):
+            proposed[r.id] = r.proposed_direction
+        else:
+            unfit[r.id] = r.proposed_direction
+    proposed.update(manual)
+    if unfit:
+        names = ", ".join(unfit)
+        if proposed:
+            message = f"Skipped {names} for stake-out. Each guide needs a single open line without self-intersections."
+        else:
+            # A below-ridge line does not go through the selected point. Do not substitute
+            # unrelated contours for a keyline. Step 09 will refuse these lines.
+            proposed = unfit
+            message = f"None of the selected guides can be staked. The map shows {names} for orientation only."
+        project.reasons.append(message)
+        project.warnings.append(message)
+    if not proposed:
+        raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     project.decide("guideline_directions", proposed,
                    "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
                    "another level line adds the most row length. Every row is then measured, so the direction of the "
@@ -585,10 +613,10 @@ def recommend(plans):
     """Long rows only where the water allows them; otherwise the rows that were cut for the water."""
     passing = {p["family"]: p for p in plans if p["ok"]}
     if not passing:
-        return None, "No plan passed every check. Treat all of them as drafts and look at the listed problems."
+        return None, "No plan passed the row checks. Treat all of them as drafts and look at the listed problems."
     long, water = passing.get("long"), passing.get("water")
     pick = min(passing.values(), key=lambda p: p["risk_share"])
-    text = "It has the smallest share of risky row length among the plans that passed every check."
+    text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if long and long["risk_share"] <= MAX_RISK and not (
             water and water["risk_share"] < long["risk_share"] and water["length_m"] >= 0.95 * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
@@ -598,7 +626,7 @@ def recommend(plans):
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
         pick = min(passing.values(), key=lambda p: p["risk_share"])
-        text = "It has the smallest share of risky row length among the plans that passed every check."
+        text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
@@ -720,7 +748,7 @@ def make(site_file, out, workers, terrain_source="auto"):
         project.run("draw_guidelines", allowed=(3,), log="draw_guidelines-candidates")
         choose_directions(project, expert)
         project.write()
-        project.run("draw_guidelines", allowed=(0, 2))
+        project.run("draw_guidelines")
         print("4/5 drawing and measuring plans", flush=True)
         results = draw_all(project, a, workers)
         plans = best(results)
@@ -735,6 +763,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                 stakes(project, a, plan)
             if "stakes_error" in plan:
                 warnings.append(f"No stake-out table for {plan['title']}: {plan['stakes_error'].splitlines()[-1]}")
+    warnings.extend(project.warnings)
     print("5/5 map and files", flush=True)
     summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
@@ -746,6 +775,23 @@ def make(site_file, out, workers, terrain_source="auto"):
     return summary
 
 
+def verify_stakes(folder):
+    """Keep the checked data for export. Working files can change while other plans run."""
+    try:
+        report = json.loads((folder / "report/09-stakeout.json").read_text(encoding="utf-8"))
+        expected = report["summary"]["stakeout_sha256"]
+        csv = (folder / "stakeout-stake_points.csv").read_bytes()
+        gpkg = folder / "stakeout.gpkg"
+        points = pyogrio.read_dataframe(gpkg, layer="stake_points")
+        if (report["code"] == 0 and not report["guidelines_only"] and report["summary"]["stake_count"] == len(points) > 0
+                and expected["csv"] == hashlib.sha256(csv).hexdigest()
+                and expected["stake_points"] and expected["stake_points"] == k.file_hash(f"{gpkg}|stake_points")):
+            return csv, points
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
+        raise SiteError("The stake-out files are incomplete or unreadable.") from error
+    raise SiteError("The stake-out files are incomplete or differ from the checked files.")
+
+
 def stakes(project, a, plan):
     """Stake-out table of one plan; the plan stays valid without it."""
     config = project.write(f"config/{plan['id']}-stakes.toml", project__output_dir=f"plans/{plan['id']}",
@@ -754,8 +800,13 @@ def stakes(project, a, plan):
     try:
         # stake_out only trusts terrain that was prepared for this very output folder.
         project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
-        project.run("stake_out", allowed=(0, 2), config=config, log=f"stakes-{plan['id']}")
+        project.run("stake_out", config=config, log=f"stakes-{plan['id']}")
+        csv, points = verify_stakes(project.folder / "plans" / plan["id"])
+        project.checked_stakes[plan["id"]] = (csv, points)
+        plan["stake_count"] = len(points)
+        plan["stakes_ok"] = True
     except SiteError as error:
+        plan["stakes_ok"] = False
         plan["stakes_error"] = str(error)
 
 

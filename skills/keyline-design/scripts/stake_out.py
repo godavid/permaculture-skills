@@ -124,8 +124,7 @@ def number_or_nan(v):
 def line_to_stake(r):
     """Stake spacing is measured along one continuous line."""
     g = r.get("geometry")
-    if (not isinstance(g, shapely.LineString) or g.is_empty or not g.is_valid
-            or g.is_closed or not g.is_simple or not 0 < g.length < math.inf):
+    if not k.simple_open_line(g):
         k.exit_with(k.CODE_BAD_INPUT, "Error: stakeout needs a single valid, open line with "
                 f"positive length and no self-intersection. Fix line {r['id']}.")
     return g

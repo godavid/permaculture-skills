@@ -1361,6 +1361,12 @@ def trim_row_ends(piece, turn_area, min_length, tolerance=0.0):
             [shapely.ops.substring(piece, 0.0, down), shapely.ops.substring(piece, L - down, L)])
 
 
+def simple_open_line(g):
+    """A single continuous path with distinct ends and unambiguous stations."""
+    return (isinstance(g, shapely.LineString) and not g.is_empty and g.is_valid
+            and not g.is_closed and g.is_simple and 0 < g.length < math.inf)
+
+
 def line_pieces(g):
     """Line pieces of a cut; pieces split at a touching point are joined again (step 06)."""
     d = pieces(g)

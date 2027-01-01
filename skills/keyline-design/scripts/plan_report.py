@@ -150,7 +150,7 @@ def write(project, summary):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     if len(points):
         chosen = project.config["decisions"].get("keypoints", {}).get("value", [])
-        points = points[points.id.isin(chosen)] if chosen else points[
+        points = points[points.id.isin(chosen)] if not summary["sketch"] else points[
             (points.type_name == "A") & (points.at_mouth == 0) & points.within(clip)]
     width, height = x1 - x0, y1 - y0
     r = max(width, height) / 130
@@ -224,8 +224,10 @@ def bullets(texts):
 
 
 def compare(plans, subsoiling, limit, limits_changed):
-    passed = "passed, with limits changed by the expert" if limits_changed else "all passed"
-    fields = [("Checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
+    passed = "passed, with limits changed by the expert" if limits_changed else "passed"
+    fields = [("Row checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
+              ("Stake-out points", lambda p: f"{p['stake_count']:,} checked"
+               if p.get("stakes_ok") and f"{p['family']}-stakes.csv" in p["files"] else "no stakes issued"),
               ("Rows", lambda p: f"{p['rows']}"),
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
@@ -277,7 +279,7 @@ def page(s, svg, width, height):
     kept = "<h2>Kept clear</h2>" + bullets(s["avoided"]) if s["avoided"] else ""
     care = bullets([
         "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
-        "Walk the keypoints after heavy rain. Water slows down there, and the soil is deeper and wetter.",
+        "Walk the keypoints after heavy rain. Check where water slows down and whether the soil is deeper and wetter.",
         "Ask about buried pipes and cables, and about permits, before you rip or dig.",
         "The method is experimental. Try one group of rows first and watch where the water goes."])
     data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
