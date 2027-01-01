@@ -30,6 +30,22 @@
 | `rip_between_rows_m` | Also plan plough passes between the rows, this far apart | no passes between rows |
 | `expert` | Fixed professional choices, see below | chosen by rule |
 
+## Check the terrain before relying on a row
+
+A small cell size in a file does not establish survey accuracy. The preparation report in
+`base/report/01-prepare.json` includes two experimental checks. Neither changes elevations or rules out a site.
+
+- `source_spikes` looks for isolated peaks and pits before averaging. A cell must lie beyond all eight neighbours
+  by more than 0.5 m and more than twice their range. The whole window must be valid and inside the land.
+  Check the largest step against the source survey. A real bank or hole can also cause it.
+- `working_grid_repeats` checks for blocks of identical heights before smoothing. It needs at least 100 adjacent
+  pairs in each direction. In both directions at least 80% must match and at least three lines must show three
+  changes and three distinct heights. Rounding can also cause repeats. Interpolation can hide them.
+
+A null spike result or null `possible_upsampling` means too few data to check. Look at `raster/coverage.tif` for
+gaps near rows. Elevations can be missing well before the edge of the grid. Even a cell with a height may lack
+the surrounding measurements needed for a reliable slope.
+
 ## `expert`
 
 ```json

@@ -700,13 +700,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.run("prepare_terrain", allowed=(0, 2) if sketch else (0,))
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
     prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
-    # The step's own warnings about the strip outside the land say one thing; say it once and plainly.
-    warnings = [*unused, *(w for w in prepared["warning"]
-                                     if not any(x in w for x in ("outer strip", "outside", "Inner cells")))]
-    beyond, wanted = prepared["dem"]["real_buffer_m"], project.config["dem"]["buffer_m"]["value"]
-    if beyond < wanted:
-        warnings.append(f"The terrain data end {beyond:.0f} m beyond the land. Water that comes from further up is not seen "
-                        "here. Walk the upper edge in heavy rain.")
+    # The grid edge, gaps in the survey and incomplete slope windows are different checks.
+    warnings = [*unused, *prepared["warning"]]
     if prepared["coverage_share"] < 0.995:
         warnings.insert(0, f"The terrain data cover only {prepared['coverage_share']:.0%} of the land. White areas on the map are "
                            "unknown, not flat.")

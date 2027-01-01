@@ -874,11 +874,12 @@ def main(argv=None):
     if real_buffer < buffer_m_val - cell or strip_zone["first_off_grid_middle_m"] <= buffer_m_val:
         warning.append(
             f"On at least one side the edge of the working grid is only {k.number(real_buffer, 1)} m away (dem.buffer_m = "
-            f"{k.number(buffer_m_val, 0)} m): runoff from outside is only partly visible (T-7).")
+            f"{k.number(buffer_m_val, 0)} m). Runoff from outside is only partly visible (T-7). "
+            "Walk the upper edge in heavy rain.")
     if strip_zone["first_incomplete_middle_m"] is not None and strip_zone["first_incomplete_middle_m"] <= buffer_m_val:
         warning.append(
-            f"In the outer strip the terrain model is incomplete already {k.number(strip_zone['first_incomplete_middle_m'], 2)} m "
-            "from the cell centres. The path of water from outside may be broken. Check the catchment.")
+            f"In the outer strip the first gap is {k.number(strip_zone['first_incomplete_middle_m'], 2)} m "
+            "from the nearest cell inside the land, measured between centres. Check where water enters the land.")
     n_items = strip_zone["coverage_codes_inside"]
     if sum(n_items[:4]):
         warning.append(
