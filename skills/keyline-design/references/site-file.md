@@ -182,9 +182,23 @@ the full approach to a new headland. It does so only if the outer fragment is to
 row and enough length remains. It rechecks the curve on the row, the approach and both together.
 On all locally fitted plans the planner can move a new row end farther in along the row to
 leave the full approach clear. It releases the space of rejected pieces and retries neighbours.
-If the remaining pieces block one another, the last in design order drops out first. This is a
-local choice, not a search for the greatest possible row length. `approach_trim_m` gives the
-extra length removed for approaches. After export, each new approach must still
+If the remaining pieces block one another, the planner first drops a piece that also
+failed the gradient check on its own. It breaks ties by dropping the last in design order.
+
+Moving a row end changes which stretches the gradient check measures. Where a row must also
+serve as a rip, the planner checks the remaining row against the p90 and maximum gradient limits
+before reserving the approach. It tries moving the last new end farther in, keeping the minimum
+row length. If both ends are new and this fails on gradient, it tries them in reverse order as well.
+If none of the clear approaches it tries leaves an acceptable gradient, it drops
+the piece and records `gradient_p90` or `gradient_max`. These are local choices in design order.
+The planner does not try every combination of end positions. The full set of checks still runs
+on the resulting drawing.
+
+`approach_trim_m` measures cuts for headland space. For a surviving piece, `gradient_trim_m`
+counts any further cut from the first clear position to the first one that also passes the
+gradient check. The reason records the limit missed at that first clear position. If the planner
+rejects a whole piece for its gradient, the total includes its full length, counting it only once.
+After export, each new approach must still
 fit the saved headlands over its full length and width, including after subtracting nearby
 row strips. The check uses the narrower headland width for infill rows. Look for `inward_m`
 and `turn_area_ok` under `local.new_ends` in the trial's `summary.json`. This checks space

@@ -129,10 +129,12 @@ def trim_end_bend(g, P):
     return a, b, kept
 
 
-def _place_turn(g, i, approach, a, b, free, half, P, blocked):
+def _place_turn(g, i, approach, a, b, free, half, P, blocked, gradient=None):
     """Measure inwards from one end. Beyond the row, follow the old approach."""
     path = shapely.LineString([*(g if i else g.reverse()).coords, *approach[1:]])
     room = max(0., b - a - P.min_row)
+    reason = "headland"
+    first_clear = None
     for shift in np.linspace(0., room, math.ceil(2 * room / P.step) + 1):
         station = g.length - shift
         turn = substring(path, station, station + P.turn_area)
@@ -147,11 +149,16 @@ def _place_turn(g, i, approach, a, b, free, half, P, blocked):
         # its own cut. Check the entire path again once both stations are known.
         entry = substring(path, max(0., station - 2 * max(m.STEPS)), station + P.turn_area)
         if _can_follow(turn, P) and _can_follow(entry, P):
-            return float(shift), turn
-    return None
+            if gradient is not None and (fault := gradient(remain)):
+                if first_clear is None:
+                    first_clear = float(shift), fault
+                reason = fault
+                continue
+            return float(shift), turn, first_clear
+    return reason
 
 
-def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
+def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient=None):
     """Reserve full approaches. A dropped piece must not block a surviving one."""
     tree = shapely.STRtree([s["geom"] for s in rows])
     blocked, reserve = checks
@@ -160,7 +167,7 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
     pending = {j for j, row in enumerate(rows) if row.get("new_turns")}
     removed = set()
 
-    def try_piece(j, ignored, commit):
+    def try_piece(j, ignored, commit, *, reverse=False):
         """None on success, otherwise the reason. Probes and failed trials change nothing."""
         row = rows[j]
         g = row["geom"]
@@ -172,13 +179,20 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
         half = half_width(P, row.get("infill_row"))
         a, b = 0., g.length
         turns = {}
-        for i, record in row["new_turns"].items():
+        ends = row["new_turns"]
+        check_grade = gradient is not None and not P.fs
+        for i in (reversed(ends) if reverse else ends):
+            record = ends[i]
             other = turns[1-i][1] if 1-i in turns else None
+            # Moving either end changes the gradient windows. Measure only once
+            # both ends are known, and never apply the rip limit to a tree row.
+            last = len(turns) + 1 == len(ends)
             result = _place_turn(g, i, record["approach"], a, b, free, half, P,
-                                 lambda turn: blocked(j, turn, ignored, other))
-            if result is None:
-                return "headland"
-            shift, turn = turns[i] = result
+                                 lambda turn: blocked(j, turn, ignored, other),
+                                 gradient if check_grade and last else None)
+            if isinstance(result, str):
+                return result
+            shift, turn, _ = turns[i] = result
             if i:
                 b -= shift
             else:
@@ -196,15 +210,19 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
         if not commit:
             return None
 
-        if a:
-            cuts.append((row, "headland", substring(g, 0., a)))
-        if b < g.length:
-            cuts.append((row, "headland", substring(g, b, g.length)))
         row["geom"] = part
         if P.fs:
             row["rip"] = cut_rip(row["rip"], a, b, P)
         source = row.pop("before_cut")
-        for i, (shift, turn) in turns.items():
+        for i, (shift, turn, first_clear) in turns.items():
+            # The first clear station splits the approach cut from the extra
+            # distance needed to leave an acceptable gradient.
+            clearance, fault = first_clear or (shift, None)
+            split = g.length - clearance if i else clearance
+            if clearance:
+                cuts.append((row, "headland", substring(g, split, g.length) if i else substring(g, 0., split)))
+            if fault:
+                cuts.append((row, fault, substring(g, b, split) if i else substring(g, split, a)))
             row["l1_end"][i] = shapely.get_coordinates(turn)
             x, y = turn.coords[0]
             record = row["new_turns"][i]
@@ -214,6 +232,14 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
             log["new_ends"].append(record)
         return None
 
+    def fit(j, ignored, commit):
+        reason = try_piece(j, ignored, commit)
+        if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
+            # Let the opposite end move past the bad windows instead.
+            if not try_piece(j, ignored, commit, reverse=True):
+                return None
+        return reason
+
     def drop(j, reason):
         pending.remove(j)
         removed.add(j)
@@ -222,22 +248,32 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
     while pending:
         # Release pieces that cannot fit even without their undecided neighbours.
         # A committed piece only shrinks, so the original spatial index remains a superset.
+        steep = {}
         if len(pending) > 1:
             ignore = removed | pending
             for j in sorted(pending):
-                reason = try_piece(j, ignore, commit=False)
-                if reason:
+                reason = fit(j, ignore, commit=False)
+                if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
+                    # A neighbour can force the first end past a steep stretch.
+                    # Try the actual constraints before discarding this piece.
+                    steep[j] = reason
+                elif reason:
                     drop(j, reason)
         if not pending:
             break
         count = len(pending)
         for j in sorted(pending):
-            reason = try_piece(j, removed, commit=True)
+            reason = fit(j, removed, commit=True)
             if not reason:
                 pending.remove(j)
         if len(pending) == count:
-            # Only mutually blocking pieces remain. Prefer the earlier row in design order.
-            drop(max(pending), reason)
+            # A piece that failed even on its own must not take the only
+            # approach of a viable neighbour. Otherwise prefer design order.
+            if steep:
+                j = max(steep)
+                drop(j, steep[j])
+            else:
+                drop(max(pending), reason)
     log["trimming"].extend({"original_id": s["id"], "length_m": g.length, "reason": reason}
                             for s, reason, g in cuts)
     return [row for i, row in enumerate(rows) if i not in removed], cuts

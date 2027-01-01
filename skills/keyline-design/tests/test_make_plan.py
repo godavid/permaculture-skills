@@ -312,6 +312,16 @@ def test_optional_grade_earns_its_place(tmp_path, monkeypatch, length, risk, ok,
         assert config["guidelines__skew_pct"] == .2
 
 
+def test_empty_fit_exports_gradient_reasons_without_log_text():
+    failed = dict(id="water-fitted-graded-single", family="water", ok=False,
+                  skip_reason="The narrower groups produced no drawing.",
+                  error="No tree row is left after the local repair. Approach checks failed: "
+                        "gradient_max, gradient_p90, headland. internal-failure")
+    attempt, = m.attempts([failed], [])
+    assert "gradient_p90" in attempt["skip_reason"] and "gradient_max" in attempt["skip_reason"]
+    assert "internal-failure" not in json.dumps(attempt)
+
+
 def test_attempts_explain_the_choice_without_exporting_logs_or_nonfinite_numbers():
     results = [trial("long", 1000, 0.26), trial("long-fitted", 995, 0.01),
                trial("long-smooth", 1200, 0, "tight"),

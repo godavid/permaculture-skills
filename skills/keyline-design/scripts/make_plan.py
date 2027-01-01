@@ -600,6 +600,8 @@ def draw(project, a, family, rule, style):
     trimmed = (s.get("local") or {}).get("trimming", [])
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 approach_trim_m=sum(t["length_m"] for t in trimmed if t.get("reason") == "headland"),
+                gradient_trim_m=sum(t["length_m"] for t in trimmed
+                                    if t.get("reason") in ("gradient_p90", "gradient_max")),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
                 spacing_m=spacing, skew_pct=s["adjustment"]["guidelines.skew_pct"],
                 tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
@@ -901,10 +903,21 @@ def attempts(results, plans):
     def finite(value):
         return value if value is not None and math.isfinite(value) else None
 
+    def why(r):
+        # A failed drawing can include arbitrary file paths in its log. Only
+        # transfer known approach limits, even if the last piece was rejected.
+        error = r.get("error") or ""
+        if error.startswith("No tree row is left after the local repair. Approach checks failed: "):
+            limits = [name for name in ("gradient_p90", "gradient_max") if name in error]
+            if limits:
+                return ("No row remained after fitting. At least one piece failed the gradient check: "
+                        + ", ".join(limits) + ".")
+        return r.get("skip_reason")
+
     return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")), skew_pct=finite(r.get("skew_pct")),
                  geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
                  risk_share=finite(r.get("risk_share")), kept=r["id"] in kept,
-                 skip_reason=r.get("skip_reason")) for r in results]
+                 skip_reason=why(r)) for r in results]
 
 
 def recommend(plans):
@@ -1071,6 +1084,10 @@ def make(site_file, out, workers, terrain_source="auto"):
             if plan.get("approach_trim_m"):
                 project.reasons.append(f"For {plan['id']} we removed another {plan['approach_trim_m']:,.1f} m of "
                                        "rows to keep headland approaches clear. Check the new ends on site.")
+            if plan.get("gradient_trim_m"):
+                project.reasons.append(f"For {plan['id']} we cut {plan['gradient_trim_m']:,.1f} m from row ends "
+                                       "or dropped pieces because the remaining row was too steep. "
+                                       "Check the new ends on site.")
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:

@@ -104,6 +104,18 @@ def test_redraw_and_control(project):
     assert c["adjustment"]["pattern.row_spacing_m"] == 25
 
 
+def test_empty_repair_reports_why_no_row_remains(project, monkeypatch, capsys):
+    p = inputs(project)
+
+    def rejected(rows, workable, parameters, ends, cut, log):
+        log["trimming"] = [{"length_m": 4.}, {"length_m": 51., "reason": "gradient_p90"}]
+        return [], []
+
+    monkeypatch.setattr(fix_locally, "repair", rejected)
+    assert run_it(p, "draw_variant", "--target", "none", "--tree-spacing", 4, "--local") == k.CODE_CONDITION_FAILED
+    assert "No tree row is left after the local repair. Approach checks failed: gradient_p90." in capsys.readouterr().out
+
+
 def test_local_repair_and_gap_in_a_new_folder(project):
     p = inputs(project)
     original = fingerprint(p)
@@ -309,8 +321,8 @@ def test_fit_approaches_avoids_occupied_turns(existing):
     blocked, reserve = draw_bundles.headland_checks([dict(geom=line)], [occupied] if existing else [], p)
     if not existing:
         reserve(occupied)
-    shift, turn = fix_locally._place_turn(line, 0, [(34, 0), (10, 0)], 0., line.length,
-                                         box(-30, -30, 180, 30), 3.5, p, lambda t: blocked(0, t))
+    shift, turn, _ = fix_locally._place_turn(line, 0, [(34, 0), (10, 0)], 0., line.length,
+                                            box(-30, -30, 180, 30), 3.5, p, lambda t: blocked(0, t))
     assert shift == 10.
     assert turn.coords[-1] == (20., 0.)
 
@@ -330,14 +342,130 @@ def test_fit_approaches_reports_a_tight_interior_bend_separately():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("slope, separate", [(16., False), (50., False), (50., True)])
+def test_gradient_of_a_new_row_end(project, reverse, slope, separate):
+    cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.,
+                               "metrics.sampling_step_m": 2., "metrics.window_m": 30.}).cfg
+    surface = SimpleNamespace(z_xy=lambda x, y: .03 * x.clip(max=slope))
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=separate,
+                        r_machine=12., min_row=40., step=2., tight=23.5)
+    g = LineString([(0., 0.), (50., 0.)])
+    if reverse:
+        g = g.reverse()
+    end = int(reverse)
+    turn = [(0., 0.), (-24., 0.)]
+    row = dict(id="A", geom=g, before_cut=g, rip=[(0., 50.)], l1_end=[None, None],
+               new_turns={end: dict(approach=turn)})
+    log = {"trimming": []}
+    retained, cuts = fix_locally.fit_approaches(
+        [row], box(-100, -100, 100, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks([row], [], p),
+        lambda part: draw_bundles.approach_gradient(part, surface, cfg))
+    if separate:
+        assert retained == [row] and not cuts and row["rip"] == [(0., 50.)]
+    elif slope == 50.:
+        assert not retained and not log["new_ends"]
+        assert log["trimming"] == [dict(original_id="A", reason="gradient_max", length_m=50.)]
+    else:
+        assert draw_bundles.approach_gradient(g, surface, cfg) == "gradient_p90"
+        kept, = retained
+        assert 40. <= kept["geom"].length < 50.
+        assert not draw_bundles.approach_gradient(kept["geom"], surface, cfg)
+        assert kept["geom"].length + log["new_ends"][0]["inward_m"] == pytest.approx(50.)
+        assert LineString(log["new_ends"][0]["approach"]).length == pytest.approx(24.)
+        assert log["trimming"] == [dict(original_id="A", reason="gradient_p90",
+                                        length_m=50. - kept["geom"].length)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fit_approaches_splits_the_clearance_and_gradient_cuts(reverse):
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=False,
+                        r_machine=12., min_row=40., step=2., tight=23.5, l3=False, wedge_min=12.)
+    g = LineString([(0., 0.), (60., 0.)])
+    if reverse:
+        g = g.reverse()
+    row = dict(id="A", geom=g, before_cut=g, l1_end=[None, None],
+               new_turns={int(reverse): dict(approach=[(0., 0.), (-24., 0.)])})
+    log = {"trimming": []}
+    # The 24 m approach fits at 4 m. The row passes the gradient check at 7 m.
+    kept, cuts = fix_locally.fit_approaches(
+        [row], box(-20, -100, 110, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks([row], [], p),
+        lambda part: "gradient_max" if part.bounds[0] < 7 else None)
+    assert kept[0]["geom"].length == 53.
+    assert log["new_ends"][0]["inward_m"] == 7.
+    assert log["trimming"] == [dict(original_id="A", reason="headland", length_m=4.),
+                               dict(original_id="A", reason="gradient_max", length_m=3.)]
+    assert [g.bounds for _, _, g in cuts] == [(0., 0., 4., 0.), (4., 0., 7., 0.)]
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_two_new_ends_recheck_the_first_end_before_giving_up(neighbour):
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=False,
+                        r_machine=12., min_row=40., step=2., tight=23.5, l3=False, wedge_min=12.)
+    g = LineString([(0., 0.), (60., 0.)])
+    rows = [dict(id="A", bundle="A", geom=g, before_cut=g, l1_end=[None, None], new_turns={
+        0: dict(approach=[(0., 0.), (-24., 0.)]), 1: dict(approach=[(60., 0.), (84., 0.)])})]
+    if neighbour:
+        # The first approach has to come 6 m in when this other piece is present.
+        h = LineString([(-101.5, 0.), (-41.5, 0.)])
+        rows.append(dict(id="B", bundle="B", geom=h, before_cut=h, l1_end=[None, None],
+                         new_turns={0: dict(approach=[(-101.5, 0.), (-125.5, 0.)])}))
+
+    def grade(line):
+        left, _, right, _ = line.bounds
+        if right > 0 and (left < 6 or (neighbour and right > 56)):
+            return "gradient_p90"
+
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches(
+        rows, box(-200, -100, 200, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks(rows, [], p), grade)
+    assert [row["id"] for row in kept] == (["A", "B"] if neighbour else ["A"])
+    assert kept[0]["geom"].bounds == (6., 0., 56. if neighbour else 60., 0.)
+    assert len(log["new_ends"]) == len(rows) + 1
+    assert [(reason, g.length) for _, reason, g in cuts] == (
+        [("headland", 6.), ("gradient_p90", 4.)] if neighbour else [("gradient_p90", 6.)])
+
+
+def test_a_steep_two_ended_piece_cannot_take_a_neighbours_only_approach():
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=False,
+                        r_machine=12., min_row=40., step=2., tight=23.5, l3=False, wedge_min=12.)
+    # At the minimum length neither piece can retreat. A and B compete for
+    # the same approach. Only B can keep its gradient within the limit.
+    a = LineString([(0., 0.), (40., 0.)])
+    b = LineString([(-64., 0.), (-24., 0.)])
+    rows = [dict(id="A", bundle="A", geom=a, before_cut=a, l1_end=[None, None], new_turns={
+                0: dict(approach=[(0., 0.), (-24., 0.)]), 1: dict(approach=[(40., 0.), (64., 0.)])}),
+            dict(id="B", bundle="B", geom=b, before_cut=b, l1_end=[None, None],
+                 new_turns={1: dict(approach=[(-24., 0.), (0., 0.)])})]
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches(
+        rows, box(-150, -100, 150, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks(rows, [], p),
+        lambda part: "gradient_max" if part.bounds[0] >= 0 else None)
+    assert kept == [rows[1]]
+    assert len(log["new_ends"]) == 1
+    assert log["trimming"] == [dict(original_id="A", reason="gradient_max", length_m=40.)]
+
+
+def test_approach_gradient_checks_the_export_grid(project):
+    cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.}).cfg
+    surface = SimpleNamespace(z_xy=lambda x, y: .0100005 * x - .2 * y)
+    line = LineString([(0., 0.), (50., .0004)])
+    assert k.row_metrics(surface, line, {}, cfg)["p90_pct"] < 1.
+    assert draw_bundles.approach_gradient(line, surface, cfg) == "gradient_p90"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 def test_fit_approaches_tries_farther_in_when_the_first_clear_turn_bends_too_tightly(reverse):
     p = SimpleNamespace(turn_area=24., r_machine=12., row_spacing=24., min_row=40., step=2.)
     line = LineString([(0, 0), (100, 0)])
     g = line.reverse() if reverse else line
     # There is room for the complete 7 m wide infill headland at the current end,
     # but the last 4 m bend at a right angle. The next straight approach still fits.
-    shift, turn = fix_locally._place_turn(g, int(not reverse), [(100, 0), (120, 0), (120, 4)],
-                                         0., g.length, box(-30, -30, 180, 7.002), 3.5, p, lambda _: False)
+    shift, turn, _ = fix_locally._place_turn(g, int(not reverse), [(100, 0), (120, 0), (120, 4)],
+                                            0., g.length, box(-30, -30, 180, 7.002), 3.5, p, lambda _: False)
     assert shift == 4.
     assert turn.length == pytest.approx(p.turn_area)
     assert turn.coords[0] == (96., 0.) and turn.coords[-1] == (120., 0.)
