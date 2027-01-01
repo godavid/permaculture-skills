@@ -25,11 +25,22 @@
 | `use` | `silvopasture`, `orchard`, `alley` or `subsoiling` | `silvopasture` |
 | `machine` | Widest machine between the rows, or `"none"` | assumed from the use, and stated on the plan |
 | `avoid` | Files with ground to keep clear. `margin_m` is kept on every side; lines and points need it | nothing is kept clear |
-| `row_spacing_m` | Distance between rows, at least the machine width plus 0.5 m | a whole number of machine passes |
+| `row_spacing_m` | Target distance between row centres, at least the machine width plus 0.5 m | a whole number of passes plus room at the edges |
+| `row_setback_m` | Space to leave between the machine and each row centre on either side (0 to 100 m) | 0 |
 | `tree_spacing_m` | Distance between trees in a row | from the use |
 | `rip_between_rows_m` | Also plan plough passes between the rows, this far apart | no passes between rows |
 | `wind_from` | Direction the wind comes from, in degrees clockwise from true north (0 or 360 north, 90 east) | no wind comparison |
 | `expert` | Fixed professional choices, see below | chosen by rule |
+
+For example, a 4 m machine and `"row_setback_m": 3.5` need at least 11 m between row centres.
+Use the distance on **one** side. Include room for fences, crowns and any extra margin you need.
+When you leave out `row_spacing_m`, the planner adds at least twice the setback to the width of
+the passes. A larger spacing already required by a plan still applies. This checks room between
+the drawn rows. Check access, obstacles and turns separately. Straight lines between stakes can
+cut across a bend, so check the stake sheet too. With a setback, the map shows the narrowest
+space between the protected strips (`layout.free_width_m` in `plan.json`). It is unknown when
+there is no pair within twice the target spacing. On inter-row plough passes, the machine edge
+also stays at least the requested distance from every row centre.
 
 If you give a wind direction, the comparison shows how much of each checked drawing runs across
 the wind. Each straight segment of a row counts by its mapped length if its axis is within 30°
@@ -156,7 +167,12 @@ place. They do not vary the valley network or test a keypoint chosen by the expe
 
 `row_spacing_m` is the target inside a group of parallel rows. At the edge of a group, rows from different contours can
 come closer. The automatic minimum there is the larger of half the target and machine width plus 0.5 m, capped at
-the target minus the spacing tolerance. The gap must still fit the machine. To require at least 24.5 m between
+the target minus the spacing tolerance. The machine and both setbacks must fit even at row ends.
+If they need more than the target minus tolerance, that drawing cannot be used. The planner still
+tries the wider spacing. A fixed `bundle.wedge_min_spacing_m` must also leave enough room.
+Unlike that fixed setting, `row_setback_m` leaves the Minimum gap trial available.
+
+To require at least 24.5 m between
 groups at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
 Check the result again. Fewer rows may fit.
 

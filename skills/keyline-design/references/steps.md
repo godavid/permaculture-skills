@@ -236,6 +236,7 @@ bash <skill>/scripts/run.sh draw_variant --config keyline.toml --target trials/a
 | `--rim-offset-shift`, `--new-turn-area` | With `--local`; the second also needs `no_headland_beside_foreign_row` |
 | `--trim-end-bends` | With `--new-turn-area` and continuous curve checks. Cut one end bend only where the short piece cannot form a row and the remaining row and full approach fit. |
 | `--pass-spacing` | Plough passes between rows of a bundle; below row spacing; needed by the pass options below |
+| `--pass-row-setback` | With `--pass-spacing`, keep this many metres clear from each row centre to the machine edge. Include half the machine width too when setting `--gap`. |
 | `--pass-curve-cut`, `--pass-smoothing`, `--pass-end-stub` | Cut tight pass curves, smooth them, or trim an end kink (m) |
 | `--denser upper\|lower`, `--denser-pass-spacing` | Closer passes where the upslope path is shorter or longer |
 | `--gap` | Extra contour passes in gaps; at least the pass spacing |

@@ -124,7 +124,7 @@ def cut_end_stub(g, radius, max_length, log):
 
 
 def design_it(rows, workable, forbidden, pass_spacing, cfg, steps=(10.0,), *, skip=None, curve_cut=False,
-           original_buffer=False, continuous=False, smoothing=False, end_stub=0.):
+           original_buffer=False, continuous=False, smoothing=False, end_stub=0., row_setback=0.):
     """Start from the tree row with the smaller k; the opposite row limits the shared length.
 
     The `skip` dict measures the losses of the pass candidates examined in the shared strip.
@@ -152,8 +152,14 @@ def design_it(rows, workable, forbidden, pass_spacing, cfg, steps=(10.0,), *, sk
     if not math.isfinite(pass_spacing) or not half_machine + tolerance <= pass_spacing < spacing:
         raise ValueError("The trial pass spacing must be at least half the machine width plus the tolerance, "
                          "and less than the row spacing.")
-    # Keep the spacing; the two outer gaps are equal and at least half the machine width.
-    n = 1 + math.floor((spacing - 2 * half_machine) / pass_spacing)
+    if isinstance(row_setback, bool) or not math.isfinite(row_setback) or row_setback < 0:
+        raise ValueError("The row setback must be finite and non-negative.")
+    # Keep the spacing. Reserve the setback at both rows, not around unrelated obstacles.
+    clearance = half_machine + row_setback
+    spare = spacing - 2 * clearance + (1e-9 if row_setback else 0.)
+    if spare < 0:
+        raise ValueError("No pass fits the machine and both row setbacks.")
+    n = 1 + math.floor(spare / pass_spacing)
     breadth = (spacing - (n - 1) * pass_spacing) / 2
     rows = rows.sort_values(["block_id", "k", "id"])
     # The middle of an arc chord must also stay at least half the machine width away.
@@ -200,7 +206,7 @@ def design_it(rows, workable, forbidden, pass_spacing, cfg, steps=(10.0,), *, sk
                                     and new.distance(rim) >= half_machine and strip_zone.covers(new)
                                     and new.hausdorff_distance(g) <= tolerance
                                     and new.distance(a.geometry) >= d-tolerance
-                                    and not shapely.dwithin(rows.geometry.array, new, half_machine-1e-6).any()
+                                    and not shapely.dwithin(rows.geometry.array, new, clearance-1e-6).any()
                                     and not (occupied and shapely.dwithin(
                                         occupied, new, pass_spacing-tolerance-1e-6).any())):
                                 g = new
@@ -214,7 +220,7 @@ def design_it(rows, workable, forbidden, pass_spacing, cfg, steps=(10.0,), *, sk
                         for part_no in parts_list:
                             if part_no.distance(a.geometry) < d - tolerance:
                                 skip_it(skip, "offset_shift_too_small", part_no.length)
-                            elif shapely.dwithin(rows.geometry.array, part_no, half_machine - 1e-6).any():
+                            elif shapely.dwithin(rows.geometry.array, part_no, clearance - 1e-6).any():
                                 skip_it(skip, "tree_row_too_close", part_no.length)
                             elif occupied and shapely.dwithin(occupied, part_no, pass_spacing - tolerance - 1e-6).any():
                                 skip_it(skip, "other_pass_too_close", part_no.length)

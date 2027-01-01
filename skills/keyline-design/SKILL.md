@@ -21,6 +21,7 @@ Ask these together, in one message. Offer the default so that "I don't know" is 
 2. **What is it for?** Trees with grazing (`silvopasture`), `orchard`, crops between tree rows (`alley`), or
    only keyline ploughing (`subsoiling`).
 3. **What is the widest machine that must pass between the rows, and how tight can it turn?** Or no machine.
+   If the rows need protection, ask how far the machine should stay from each row centre (`row_setback_m`).
 4. **What must stay clear?** Roads, buildings, pipes, cables, wet or protected ground. Look at what a map
    shows for the place, name what you see, and let the user confirm and add. Get each as a file, or draw it
    as GeoJSON with the user.
