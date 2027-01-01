@@ -315,26 +315,32 @@ def source_spikes(z, axes, boundary):
 
 def working_grid_repeats(raw, inside, ratio):
     """Experimental sign of copied blocks. In each direction require at least 100 pairs,
-    80% exact repeats and three changes on each of at least three lines. A rounded survey
-    can also repeat. Interpolation can erase the pattern. None means too few pairs."""
+    80% exact repeats and at least three lines with three or more changes across at least
+    three elevations. A rounded survey can also repeat. Interpolation can erase the pattern.
+    None means too few pairs."""
     def direction(z, mask, coverage):
         pairs = changes = lines = 0
         for row, land, share in zip(z, mask, coverage):
             valid = land & (share == 1.) & np.isfinite(row)
             adjacent = valid[1:] & valid[:-1]
-            changed = int(np.count_nonzero(adjacent & (row[1:] != row[:-1])))
+            transitions = adjacent & (row[1:] != row[:-1])
+            changed = int(np.count_nonzero(transitions))
             pairs += int(adjacent.sum())
             changes += changed
-            lines += changed >= 3
+            if changed >= 3:
+                # A line can cross a single winding terrace edge many times. Look for
+                # a third elevation beyond the two on either side of the first change.
+                first = transitions.argmax()
+                lines += int(np.any(valid & (row != row[first]) & (row != row[first+1])))
         return dict(pairs_count=pairs, equal_share=1-changes/pairs if pairs else None,
-                    lines_with_three_or_more_changes=lines)
+                    lines_with_three_changes_and_three_levels=lines)
 
     horizontal = direction(raw, inside, ratio)
     vertical = direction(raw.T, inside.T, ratio.T)
     both = (horizontal, vertical)
     repeated = None
     if all(d["pairs_count"] >= 100 for d in both):
-        repeated = all(d["equal_share"] >= 0.8 and d["lines_with_three_or_more_changes"] >= 3
+        repeated = all(d["equal_share"] >= 0.8 and d["lines_with_three_changes_and_three_levels"] >= 3
                        for d in both)
     return dict(horizontal=horizontal, vertical=vertical, possible_upsampling=repeated)
 

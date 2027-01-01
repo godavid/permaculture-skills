@@ -38,7 +38,7 @@ def test_peak_and_pit_before_averaging_do_not_change_the_result(project):
     expected = normalized_gauss(raw, k.value(p.cfg, "dem.smoothing_sigma_m") / work.cell)
     np.testing.assert_array_equal(work.z, expected.astype(np.float32))
     inside = k.rasterize_it(p.boundary, work)
-    assert report["noise_std_m"] == pytest.approx(np.std((raw-expected)[inside]))
+    assert report["noise_std_m"] == round(float(np.std((raw-expected)[inside])), 4)
 
 
 def test_source_windows_require_valid_neighbours_inside_the_polygon():
@@ -98,3 +98,15 @@ def test_repeats_need_valid_pairs_and_several_changes_in_both_directions():
     inside[20:, :] = False
     assert working_grid_repeats(z, inside, ratio)["vertical"]["pairs_count"] == 17*46
     assert working_grid_repeats(z, ~np.isfinite(z), ratio)["possible_upsampling"] is None
+
+
+def test_repeated_crossings_of_a_single_terrace_are_not_copied_blocks():
+    z = np.full((40, 40), 100.)
+    z[5:35, 5:35] = 101.
+    z[12:28, 12:28] = 100.
+    z[5:13, 18:22] = 100.
+    repeats = working_grid_repeats(z, np.ones_like(z, bool), np.ones_like(z))
+    for axis in ("horizontal", "vertical"):
+        assert repeats[axis]["equal_share"] > 0.8
+        assert repeats[axis]["lines_with_three_changes_and_three_levels"] == 0
+    assert repeats["possible_upsampling"] is False
