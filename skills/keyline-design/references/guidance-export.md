@@ -33,7 +33,9 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 | `README.txt` | What the operator has to know, with the rows that touch a do-not-rip stretch |
 | `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the plan id behind each line name, `"tested_on_display": false` |
 
-A second run replaces the whole folder, so no line of an earlier drawing stays beside the new ones.
+A second run replaces the whole folder of the same name, so no line of an earlier drawing stays in it. A draft
+goes to `draft-<name>-guidance`: when `<name>-guidance` of an earlier, passed drawing is still there, the export
+prints a warning and leaves that folder as it is.
 
 Names [choice]: `ROW001` from the row number of `plan_io`; `PASS001`… in the natural order of the pass ids. A
 letter at the end (`PASS012A`, `PASS012B`) marks the pieces of a cut line. Names are unique, at most 32
@@ -179,9 +181,9 @@ format facts above were cross-read in that plugin; none of its code is used here
 2. **Long lists.** Dozens or hundreds of single lines may be slow, cut short or refused. No limit is published.
 3. **Datum offset.** All lines move together if the plan, the transformation and the correction signal of the
    tractor use different reference frames. `EPSG:4326` in a file does not reveal this [inference from general
-   geodesy, not from a source above]. The export prints the transformation that PROJ chose and records it in
-   `guidance.json`, with its stated accuracy; when a more accurate one needs a grid file that is not installed,
-   it says so. Compare one surveyed point on the ground.
+   geodesy, not from a source above]. The export prints the transformation that PROJ ranks first for the area of
+   the boundary and records it in `guidance.json`, with its stated accuracy; when a more accurate one needs a
+   grid file that is not installed, it says so. Compare one surveyed point on the ground.
 4. **Resampling.** A display may smooth or thin a curve.
 5. **Version 3** carries no "do not copy" mark at all.
 6. **Curves as a Shapefile** are rejected as guidance lines by Trimble Ag Software; Deere, Topcon and Raven are

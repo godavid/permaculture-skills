@@ -41,7 +41,8 @@ import xml.etree.ElementTree as ET
 import geopandas as gpd
 import numpy as np
 import pyogrio
-from pyproj.transformer import TransformerGroup
+from pyproj.aoi import AreaOfInterest
+from pyproj.transformer import Transformer, TransformerGroup
 import shapely
 
 import common
@@ -49,7 +50,7 @@ import plan_io
 
 SOFTWARE, SOFTWARE_VERSION = "keyline-design", "1.0.0"
 CLEARANCE_M = 0.5      # no ripped line comes this near to a do-not-rip stretch
-CUT_MARGIN_M = 0.01    # cut this much wider, so that rounding cannot bring a piece inside the clearance
+CUT_MARGIN_M = 0.05    # cut this much wider: more than SIMPLIFY_M, which can move a piece towards the stretch
 SIMPLIFY_M = 0.02      # vertices that move the line less than this are left out
 MAX_GAP_M = 3.0        # largest distance between two vertices of a curve
 NOT_TESTED = ("Not tested on a real display: these files follow the published ISOXML schema and open-source "
@@ -268,7 +269,9 @@ def main(argv=None):
     crs = plan.rows.crs
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")    # a missing grid file is reported below, in our own words
-        group = TransformerGroup(crs, "EPSG:4326", always_xy=True)
+        # Without the area PROJ ranks the transformation of the widest coverage first, not the one of the site.
+        site_box = Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform_bounds(*boundary.bounds)
+        group = TransformerGroup(crs, "EPSG:4326", always_xy=True, area_of_interest=AreaOfInterest(*site_box))
     if not group.transformers:
         print(f"Error: no transformation from {crs.to_string()} to WGS84 is installed.", file=sys.stderr)
         return common.CODE_BAD_INPUT
@@ -316,7 +319,9 @@ def main(argv=None):
     srid = f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else None
 
     target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-guidance"
-    shutil.rmtree(target, ignore_errors=True)    # no line of an earlier drawing may stay beside the new ones
+    shutil.rmtree(target, ignore_errors=True)    # no line of an earlier drawing may stay in this folder
+    left = target.with_name(f"{plan.family}-guidance")
+    stale = plan.draft and left.is_dir()
     (target / "shapefile").mkdir(parents=True)
     info = {"tested_on_display": False, "note": NOT_TESTED, "plan": plan.id, "label": plan.label,
             "drawing": plan.fingerprint, "draft": plan.draft, "isoxml_version": a.isoxml_version,
@@ -346,6 +351,9 @@ def main(argv=None):
     print(NOT_TESTED)
     if plan.draft:
         print("DRAFT: the plan failed its checks. Do not plant or rip by these lines.")
+    if stale:
+        print(f"Warning: {left} holds the export of an earlier drawing that passed its checks. It is not "
+              "this drawing: delete it, or do not load it by mistake.")
     for kind, lines in (("rows", rows), ("plough passes", ripped)):
         if lines:
             print(f"{len(lines)} {kind}, ISOXML version {a.isoxml_version}; the longest line has "

@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 import geopandas as gpd
 import numpy as np
+from pyproj import Geod
 from pyproj.transformer import TransformerGroup
 import pytest
 import shapely
@@ -288,10 +289,10 @@ def test_pass_is_cut_at_a_flagged_stretch_and_rows_stay_whole(project, capsys):
     assert list(passes) == ["PASS001A", "PASS001B", "PASS002A", "PASS002B", "PASS003"]
     for geometry in passes.values():
         assert geometry.distance(flagged) >= 0.5
-    assert passes["PASS001A"].length == pytest.approx(49.49, abs=0.01)
-    assert passes["PASS001B"].length == pytest.approx(69.49, abs=0.01)
-    assert passes["PASS002A"].length == pytest.approx(29.49, abs=0.01)
-    assert passes["PASS002B"].length == pytest.approx(59.49, abs=0.01)
+    assert passes["PASS001A"].length == pytest.approx(49.45, abs=0.01)
+    assert passes["PASS001B"].length == pytest.approx(69.45, abs=0.01)
+    assert passes["PASS002A"].length == pytest.approx(29.45, abs=0.01)
+    assert passes["PASS002B"].length == pytest.approx(59.45, abs=0.01)
     assert passes["PASS003"].length == pytest.approx(120.0, abs=0.01)
     # Pieces run in the direction of the drawn pass, A first.
     start = plan.passes.geometry.iloc[0].coords[0]
@@ -302,7 +303,7 @@ def test_pass_is_cut_at_a_flagged_stretch_and_rows_stay_whole(project, capsys):
     assert rows["ROW001"].length == pytest.approx(120.0, abs=0.01)
     info = summary(folder)
     assert [(x["name"], x["source"]) for x in info["flagged_rows"]] == [("ROW001", "K1-k0")]
-    assert 1.0 <= info["flagged_rows"][0]["flagged_m"] <= 1.05
+    assert 1.0 <= info["flagged_rows"][0]["flagged_m"] <= 1.1
     assert info["rows_cut"] is False and info["do_not_rip"]["clearance_m"] == 0.5
     assert [(x["name"], x["source"]) for x in info["passes"]["names"]] == [
         ("PASS001A", "m0001"), ("PASS001B", "m0001"), ("PASS002A", "m0002"), ("PASS002B", "m0002"), ("PASS003", "m0003")]
@@ -324,11 +325,31 @@ def test_cut_rows_cuts_the_rows_like_passes(project):
     assert list(rows) == ["ROW001A", "ROW001B", "ROW002"]
     flagged = plan.do_not_rip.geometry.iloc[0]
     assert all(g.distance(flagged) >= 0.5 for g in rows.values())
-    assert rows["ROW001A"].length + rows["ROW001B"].length == pytest.approx(120.0 - 1.02, abs=0.01)
+    assert rows["ROW001A"].length + rows["ROW001B"].length == pytest.approx(120.0 - 1.10, abs=0.01)
     info = summary(folder)
     assert info["rows_cut"] is True and info["flagged_rows"][0]["name"] == "ROW001"
     assert [(x["name"], x["row_no"]) for x in info["rows"]["names"]] == [("ROW001A", 1), ("ROW001B", 1), ("ROW002", 2)]
     assert gpd.read_file(target(folder) / "shapefile" / "rows.shp").Name.tolist() == ["ROW001A", "ROW001B", "ROW002"]
+
+
+def arc(radius, first, last):
+    """A part of a circle around (60, 100) with a vertex at every degree."""
+    angles = np.radians(np.arange(first, last + 1))
+    return LineString(np.column_stack([60.0 + radius * np.cos(angles), 100.0 + radius * np.sin(angles)]))
+
+
+def test_pass_beside_a_curved_stretch_keeps_the_clearance(project):
+    # Leaving out vertices moves a chord of the outer line towards the stretch by up to 0.02 m:
+    # the cut has to be wider than that.
+    folder = finished_plan(project("a"), [line(100)], passes=[arc(30.515, 26, 154), arc(30.56, 26, 154)],
+                           do_not_rip=[arc(30.0, 20, 160)])
+    assert export(folder) == 0
+    plan = plan_io.load(folder)
+    passes = pieces_of(folder, plan, "passes")
+    assert list(passes) == ["PASS002"]
+    assert len(passes["PASS002"].coords) < 100      # vertices were left out
+    assert passes["PASS002"].distance(plan.do_not_rip.geometry.iloc[0]) >= 0.5
+    assert [x["name"] for x in summary(folder)["dropped"]] == ["PASS001"]
 
 
 def test_pass_inside_a_flagged_stretch_is_dropped_and_reported(project, capsys):
@@ -367,6 +388,19 @@ def test_failed_plan_is_refused_unless_draft(project, capsys):
     assert "DRAFT" in capsys.readouterr().out
 
 
+def test_draft_warns_when_an_export_of_the_passed_plan_is_left(project, capsys):
+    p = project("a")
+    folder = finished_plan(p, [line(100)])
+    assert export(folder) == 0
+    finished_plan(p, [line(105)], ok=False)
+    capsys.readouterr()
+    assert export(folder, "--plan", "long", "--draft") == 0
+    printed = capsys.readouterr().out
+    assert target(folder).is_dir() and target(folder, "draft-long").is_dir()
+    warning = next(text for text in printed.splitlines() if text.startswith("Warning"))
+    assert str(target(folder)) in warning and "earlier" in warning
+
+
 def test_unreadable_input_exits_with_1_and_writes_nothing(project, tmp_path, capsys):
     assert export(tmp_path / "nothing-here") == 1
     folder = finished_plan(project("a"), [line(100)], passes=[line(112.5)])
@@ -399,3 +433,39 @@ def test_out_folder_and_the_not_tested_statement(project, tmp_path):
     text = page.read_text(encoding="utf-8")
     assert "not tested on a real display" in text.lower()
     assert "lk_technik_path_planner" in text      # the GPL plugin is named by its link
+
+
+def test_positions_use_the_transformation_of_the_site_in_another_projection(project):
+    # EPSG:5514 has several transformations to WGS84 that differ by metres. The one that fits the
+    # site is what PROJ itself picks for a position, and what plan_io uses for the tree positions.
+    folder = finished_plan(project("a"), [curve(100), line(125)], passes=[line(112.5)])
+    layers = [(folder / "data" / "boundary.gpkg", "boundary"), (folder / "plans" / "long" / "pattern.gpkg", "rows"),
+              (folder / "plans" / "long" / "pattern.gpkg", "guideline_lines"),
+              (folder / "plans" / "long" / "passes.gpkg", "passes")]
+    for file, layer in layers:      # the same land, moved to about 15° E, 50° N on the S-JTSK grid
+        frame = gpd.read_file(file, layer=layer)
+        moved = frame.geometry.translate(-700_000.0 - 650_000.0, -1_050_000.0 - 250_000.0)
+        frame.set_geometry(moved.set_crs(5514, allow_override=True)).to_file(file, layer=layer, driver="GPKG")
+    assert export(folder) == 0
+    plan = plan_io.load(folder)
+    assert plan.rows.crs.to_epsg() == 5514
+    geod = Geod(ellps="WGS84")
+
+    def metres(lon_lat, expected):
+        return geod.inv(lon_lat[:, 0], lon_lat[:, 1], expected.x.values, expected.y.values)[2].max()
+
+    groups = list(taskdata(folder, "rows").iter("GGP"))
+    assert [g.get("B") for g in groups] == ["ROW001", "ROW002"]
+    trees = plan.trees()
+    for group, drawn in zip(groups, plan.rows.itertuples()):
+        where = positions(group.find("GPN/LSG"))
+        ends = gpd.GeoSeries(shapely.points([drawn.geometry.coords[0], drawn.geometry.coords[-1]]),
+                             crs=plan.rows.crs).to_crs(4326)
+        assert metres(where[[0, -1]], ends) <= 0.01
+        first = trees[(trees.row == drawn.id) & (trees.tree == 1)].iloc[0]      # it stands on the row's first vertex
+        assert geod.inv(where[0, 0], where[0, 1], first.lon, first.lat)[2] <= 0.01
+        assert group.find("GPN").get("M") == "EPSG:5514"
+    outline = gpd.read_file(target(folder) / "shapefile" / "boundary.shp").geometry.iloc[0]
+    expected = gpd.GeoSeries([plan.boundary], crs=plan.rows.crs).to_crs(4326).iloc[0]
+    assert shapely.hausdorff_distance(outline.exterior, expected.exterior) <= 1e-7      # degrees: about 1 cm
+    assert summary(folder)["transformation"]["from"] == "EPSG:5514"
