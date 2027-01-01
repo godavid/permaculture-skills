@@ -37,6 +37,14 @@ def test_keep_fitting_grid(tmp_path):
     assert "offset" not in task["terrain"]
 
 
+def test_report_cell_budget_when_only_a_large_grid_has_a_complete_rim(tmp_path):
+    task = grid(tmp_path, margin=1, width=250)
+    task["terrain"]["merging"] = 2
+    with pytest.raises(ValueError, match="60,000 cells"):
+        c.fit_grid(task)
+    assert "offset" not in task["terrain"]
+
+
 def test_try_alignment_before_finer_cells(tmp_path):
     task = grid(tmp_path, apron=2)
     with pytest.raises(ValueError, match="drainage rim"):

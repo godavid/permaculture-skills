@@ -147,7 +147,7 @@ def fit_grid(task):
             simulate.water_grid({"terrain": dict(terrain, merging=1)})
         except ValueError:
             raise original from None
-        placement_error = None
+        placement_error, too_large = None, False
         for size in (n, n - 1):
             for y in range(size):
                 for x in range(size):
@@ -159,6 +159,7 @@ def fit_grid(task):
                     except ValueError:
                         continue
                     if grid.is_inside.sum() > 2 * MAX_CELLS:
+                        too_large = True
                         continue
                     # A complete rim is not enough. A tree near the edge can land
                     # in a block whose centre is outside the field after a shift.
@@ -177,6 +178,9 @@ def fit_grid(task):
                             "A different grid can change the result.")
         if placement_error is not None:
             raise placement_error from None
+        if too_large:
+            raise ValueError(f"The alternative grids with a complete rim exceed the comparison limit "
+                             f"of {2 * MAX_CELLS:,} cells inside the field.") from None
         raise
 
 
