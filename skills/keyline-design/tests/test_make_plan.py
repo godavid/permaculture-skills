@@ -195,6 +195,48 @@ def test_best_uses_existing_attempts_when_choosing_the_wide_layout(tmp_path, mon
     assert len(wide) == 2 and all(r["rule"] == m.RUN_THROUGH for r in wide)
 
 
+@pytest.mark.parametrize("setting, value", [
+    ("guidelines.skew_pct", 0.), ("guidelines.skew_pct", .1),
+    ("guidelines.skew_margin_max_pct", .1), ("metrics.p90_max_pct", .1), ("metrics.max_max_pct", .1)])
+def test_automatic_grade_respects_site_settings(tmp_path, monkeypatch, setting, value):
+    def draw(project, a, family, rule, style):
+        assert "guidelines__skew_pct" not in rule
+        return {**trial(family + style, 1000, .12), "family": family, "rule": rule, "style": style}
+
+    project = m.Project(tmp_path)
+    project.set(setting, value)
+    project.fixed.add(setting)
+    monkeypatch.setattr(m, "draw", draw)
+    assert len(m.draw_all(project, {}, 2)) == 6
+
+
+@pytest.mark.parametrize("length, risk, ok, winner", [
+    (950, .05, True, "water-graded"), (949, .05, True, "water"),
+    (1200, .18, True, "water"), (1100, .02, False, "water"), (0, None, False, "water")])
+def test_optional_grade_earns_its_place(tmp_path, monkeypatch, length, risk, ok, winner):
+    def draw(project, a, family, rule, style):
+        if "guidelines__skew_pct" in rule:
+            assert family == "water" and not style and rule["guidelines__skew_pct"] == .2
+            if not length:
+                return dict(id="water-graded", family="water", ok=False, error="no line")
+            return {**trial("water-graded", length, risk), "family": family, "rule": rule, "style": style,
+                    "skew_pct": .2, "ok": ok, "problems": [] if ok else ["turn"]}
+        return {**trial(family + style, 999 if style else 1000, .12), "family": family, "rule": rule, "style": style}
+
+    project = m.Project(tmp_path)
+    monkeypatch.setattr(m, "draw", draw)
+    results = m.draw_all(project, {}, 2)
+    assert len(results) == 7
+    plans = m.best(results)
+    assert next(p["id"] for p in plans if p["family"] == "water") == winner
+    attempt = m.attempts(results, plans)[-1]
+    assert attempt["kept"] == (winner == "water-graded")
+    assert bool(attempt["skip_reason"]) == (risk == .18)
+    if winner == "water-graded":
+        config = m.plan_settings(project, dict(width=3.), results[-1]["rule"], "", 20.)
+        assert config["guidelines__skew_pct"] == .2
+
+
 def test_attempts_explain_the_choice_without_exporting_logs_or_nonfinite_numbers():
     results = [trial("long", 1000, 0.26), trial("long-fitted", 995, 0.01),
                trial("long-smooth", 1200, 0, "tight"),
@@ -262,6 +304,9 @@ def test_whole_run(tmp_path):
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
     assert "Target spacing" in page and "Closest rows" in page
+    assert "Too close / too far apart" in page and "Do not rip (overlaps counted once)" in page
+    assert "Guide surface" in page and page.count('class="keyline"') >= len(s["plans"])
+    assert all("guidelines.gpkg" in p["file_sha256"] for p in s["plans"])
     assert "Within target / unmeasured" in page and "shares of the workable area" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3

@@ -705,10 +705,14 @@ def draw_all(project, a, workers):
         rule = dict(CUT_FOR_WATER, guidelines__skew_pct=TRIAL_SKEW_PCT)
         trial = draw(project, a, "water", rule, water["style"])
         results.append(trial)
+        # A longer trial must not push a safer drawing below the length cutoff.
+        if trial["ok"] and water["ok"] and trial["risk_share"] > water["risk_share"]:
+            trial["skip_reason"] = f"{trial['id']} would increase the share of risky length compared with {water['id']}."
         project.reasons.append(
-            f"We also tried a fall of {TRIAL_SKEW_PCT:g}% per metre away from the valley on the guide surface "
-            f"for {trial['id']}. This is an experiment. The slope along an actual row can differ."
-            + (" The trial produced no drawing." if not trial.get("rows") else ""))
+            f"For {trial['id']} we tried a drop of {TRIAL_SKEW_PCT:g} m for every 100 m farther from a valley. "
+            "This is an experiment on the guide surface. The slope along an actual row can differ."
+            + (" The trial produced no drawing." if not trial.get("rows") else "")
+            + (" " + trial["skip_reason"] if "skip_reason" in trial else ""))
     return results
 
 
@@ -727,7 +731,7 @@ def best(results, reasons=None):
                        "remaining total row length we prefer lower risk, then more length. If none passes geometry "
                        "we show the draft with the fewest problems, then the longest. Names break ties.")
     for family in FAMILIES:
-        mine = [r for r in results if r["family"] == family and r.get("rows")
+        mine = [r for r in results if r["family"] == family and r.get("rows") and not r.get("skip_reason")
                 and math.isfinite(r["length_m"]) and math.isfinite(r["risk_share"])]
         if not mine:
             continue
@@ -758,7 +762,8 @@ def attempts(results, plans):
 
     return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")), skew_pct=finite(r.get("skew_pct")),
                  geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
-                 risk_share=finite(r.get("risk_share")), kept=r["id"] in kept) for r in results]
+                 risk_share=finite(r.get("risk_share")), kept=r["id"] in kept,
+                 skip_reason=r.get("skip_reason")) for r in results]
 
 
 def recommend(plans):
@@ -908,6 +913,7 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
+            plan["risk_text"] = risk_text(plan["risk_share"])
             plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
@@ -1002,7 +1008,7 @@ def main(argv=None):
     for p in s["plans"]:
         star = "recommended" if p["id"] == s["recommended"] else ""
         trees = "" if s["answers"]["use"] == "subsoiling" else f"{p['trees']:6d} trees "
-        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {trees} {p['risk_share']:4.0%} risky  "
+        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {trees} {p['risk_text']} risky  "
               f"{'passed' if p['ok'] else 'DRAFT: ' + '; '.join(p['problems'])} {star}")
     if s["plans"]:
         print(s["recommendation"])

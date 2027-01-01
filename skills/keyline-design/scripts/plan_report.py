@@ -248,6 +248,8 @@ def compare(plans, subsoiling, limit, limits_changed):
                else "Level contours"),
               ("Within target / unmeasured",
                lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
+              ("Too close / too far apart",
+               lambda p: f"{p['layout']['too_close_share']:.1%} / {p['layout']['too_wide_share']:.1%}"),
               ("Closest rows, including tips",
                lambda p: f"{p['layout']['closest_m']:.2f} m" if p["layout"]["closest_m"] is not None
                else f"no pair within {2 * p['spacing_m']:g} m"),
@@ -257,6 +259,7 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
                lambda p: f"{p['min_radius_m']:.1f} m radius" if p["min_radius_m"] < 1e4 else "straight"),
+              ("Do not rip (overlaps counted once)", lambda p: p["risk_text"]),
               (f"Too steep to rip (over {limit:g}%)",
                lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
               ("Leads water to a valley (falls more than 0.3%)",
