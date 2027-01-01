@@ -17,7 +17,8 @@ class KeypointTest(TestCase):
             (plan / "base/report").mkdir(parents=True)
             valley = dict(valley_id="V1", C=dict(s_m=20), profile_length_m=200, s_mouth_m=180,
                           A=[dict(id="V1-A1", s_m=100)])
-            (plan / "base/report/03-keypoints.json").write_text(json.dumps({"valleys": [valley]}))
+            short = dict(valley_id="V2", candidates=[], no_candidate_reason="too little elevation data")
+            (plan / "base/report/03-keypoints.json").write_text(json.dumps({"valleys": [valley, short]}))
             with closing(sqlite3.connect(plan / "base/keypoint.gpkg")) as db:
                 db.execute("CREATE TABLE valley_profiles (valley_id, s_m, x, y)")
                 # Outside, at C, eligible, eligible, at mouth, half window missing.

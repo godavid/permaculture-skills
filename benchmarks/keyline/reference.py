@@ -23,7 +23,7 @@ def keypoints(site):
     errors, references = [], []
     with closing(sqlite3.connect(source + "?mode=ro", uri=True)) as db:
         for v in report["valleys"]:
-            for point in v["A"]:
+            for point in v.get("A", []):
                 if point["id"] not in chosen:
                     continue
                 samples = db.execute("SELECT s_m, x, y FROM valley_profiles WHERE valley_id = ?", (v["valley_id"],))
