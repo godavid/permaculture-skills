@@ -38,6 +38,21 @@ def fingerprint(p):
             for f in p.path_of.output_dir.rglob("*") if f.is_file()}
 
 
+def test_spacing_at_the_machine_limit_allows_roundoff_only(project, monkeypatch):
+    p = inputs(project)
+    write_config(p, {"equipment.max_width_m": 3.6})
+    # Stop as soon as the gate lets a drawing begin. 4.1 - 0.5 is just below 3.6.
+    seen = []
+    def reached_drawing(cfg, quiet):
+        seen.append(k.value(cfg, "pattern.row_spacing_m"))
+        return k.CODE_CONDITION_FAILED
+    monkeypatch.setattr(v.draw_guidelines, "run_it", reached_drawing)
+    for width, code in ((4.1, k.CODE_CONDITION_FAILED), (4.099, k.CODE_BAD_INPUT)):
+        assert run_it(p, "draw_variant", "--target", f"gap-{width}", "--tree-spacing", 4,
+                      "--row-spacing", width) == code
+    assert seen == [4.1]
+
+
 def test_redraw_and_control(project):
     p = inputs(project)
     original = fingerprint(p)

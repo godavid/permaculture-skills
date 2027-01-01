@@ -230,7 +230,7 @@ def variant(a):
     if a.new_turn_area and (not p.l1 or not math.isfinite(p.turn_area) or p.turn_area <= 0):
         raise ValueError("A new turn area needs a positive length and the post-check of the bundle headlands.")
     if (not all(math.isfinite(x) and x > 0 for x in (p.row_spacing, p.r_machine, p.machine_width, p.step))
-            or not math.isfinite(p.tolerance) or p.tolerance < 0 or p.tight < p.machine_width):
+            or not math.isfinite(p.tolerance) or p.tolerance < 0 or p.tight < p.machine_width - 1e-9):
         raise ValueError("The row spacing minus the tolerance must reach the machine width. Check the equipment data.")
     path_of = k.file_paths(cfg)
     a.target.mkdir(parents=True)

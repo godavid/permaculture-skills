@@ -436,11 +436,20 @@ STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smoo
           "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
 
 
+def bundle_gap(width, spacing, tolerance):
+    """Clamp the preferred gap to the drawing limits for this spacing."""
+    if (isinstance(tolerance, bool) or not isinstance(tolerance, (float, int))
+            or not math.isfinite(tolerance) or tolerance < 0):
+        raise SiteError("metrics.row_spacing_tol_m must be a finite, non-negative number.")
+    preferred = max(width + 0.5, spacing / 2)
+    # The drawer rejects impossible spacings per plan. The wider plan may still fit.
+    return max(width, min(preferred, spacing - tolerance))
+
+
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
-    changes = {**rule, **STYLES[style][0],
-               # Rows of different bundles may close up to half a row spacing, never below the machine's width.
-               "bundle__wedge_min_spacing_m": max(a["width"] + 0.5, spacing / 2)}
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    changes = {**rule, **STYLES[style][0], "bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance)}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -669,12 +678,14 @@ def make(site_file, out, workers, terrain_source="auto"):
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
                            knowledge_base="references", decision_log_dir=".").items():
         project.set(f"project.{key}", value)
+    settings = expert.get("settings", {})
+    tolerance = settings.get("metrics.row_spacing_tol_m", project.config["metrics"]["row_spacing_tol_m"]["value"])
     for key, value in {"pattern.row_spacing_m": a["spacing"], "equipment.max_width_m": a["width"],
                        "equipment.min_turning_radius_m": a["radius"],
                        "bundle.separate_tree_row_and_rip": True, "bundle.water_rule_flag_only": True,
                        "bundle.no_headland_beside_foreign_row": True,
                        "bundle.foreign_spacing_in_bundle_build": True,
-                       "bundle.wedge_min_spacing_m": max(a["width"] + 0.5, a["spacing"] / 2)}.items():
+                       "bundle.wedge_min_spacing_m": bundle_gap(a["width"], a["spacing"], tolerance)}.items():
         project.set(key, value)
     if sketch:
         grid = 10.0
@@ -685,7 +696,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "keypoint.gradient_window_m": 150.0, "keypoint.profile_step_m": grid,
                            "keypoint.contour_intervals_m": [2.0, 5.0, 10.0]}.items():
             project.set(key, value)
-    for key, value in (expert.get("settings") or {}).items():
+    for key, value in settings.items():
         section, _, name = key.partition(".")
         old = project.config.get(section, {}).get(name, {}).get("value")
         project.set(key, value)
