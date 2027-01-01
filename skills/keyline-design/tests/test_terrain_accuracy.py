@@ -86,6 +86,9 @@ def test_gradient_noise_formula_and_window(project):
     n = report(folder)["gradient_noise"]
     assert n["window_m"] == 30.0 and n["accuracy_used_m"] == 0.1
     assert n["noise_pct"] == pytest.approx(math.sqrt(2) * 0.1 / 30.0 * 100.0, rel=1e-3)
+
+
+def test_gradient_noise_follows_the_window_of_the_plan(project):
     folder = plane(project, settings={"metrics.window_m": 60.0})
     assert run(folder) == 0
     n = report(folder)["gradient_noise"]
@@ -192,7 +195,7 @@ def test_basis_and_assumptions_are_in_both_files(project):
         assert words in both and words in text.lower()
 
 
-def test_failed_plan_is_a_draft_and_nothing_else_changes(project, tmp_path):
+def test_failed_plan_is_a_draft_and_nothing_else_changes(project, tmp_path_factory):
     folder = plane(project, ok=False)
     before = files(folder)
     assert run(folder, "--plan", "long") == 0
@@ -204,8 +207,8 @@ def test_failed_plan_is_a_draft_and_nothing_else_changes(project, tmp_path):
     assert r["draft"] is True and r["plan"].startswith("DRAFT ")
     assert (folder / "result" / "draft-long-accuracy.md").read_text(encoding="utf-8").startswith("# DRAFT ")
 
-    out = tmp_path / "elsewhere"
-    assert run(folder, "--out", str(out)) == 0
+    out = tmp_path_factory.mktemp("elsewhere") / "reports"     # outside the run folder; the tool makes it
+    assert run(folder, "--plan", "long", "--out", str(out)) == 0
     assert sorted(f.name for f in out.iterdir()) == ["draft-long-accuracy.json", "draft-long-accuracy.md"]
     assert files(folder) == after
 
