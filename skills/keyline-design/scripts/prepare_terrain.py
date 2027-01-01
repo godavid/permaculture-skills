@@ -875,7 +875,7 @@ def main(argv=None):
         warning.append(
             f"On at least one side the edge of the working grid is only {k.number(real_buffer, 1)} m away (dem.buffer_m = "
             f"{k.number(buffer_m_val, 0)} m). Runoff from outside is only partly visible (T-7). "
-            "Walk the upper edge in heavy rain.")
+            "Check the upper edge after heavy rain.")
     if strip_zone["first_incomplete_middle_m"] is not None and strip_zone["first_incomplete_middle_m"] <= buffer_m_val:
         warning.append(
             f"In the outer strip the first gap is {k.number(strip_zone['first_incomplete_middle_m'], 2)} m "
@@ -883,9 +883,10 @@ def main(argv=None):
     n_items = strip_zone["coverage_codes_inside"]
     if sum(n_items[:4]):
         warning.append(
-            f"Inner cells that are empty: {n_items[0]}. Cells without full elevation coverage (0–2): "
-            f"{sum(n_items[:3])}. Cells without the full neighbourhood checked for slope (0–3): "
-            f"{sum(n_items[:4])}. Both counts include the empty cells. "
+            f"Inside the land, {n_items[0]} cells have no elevation and {n_items[1]} have partial coverage. "
+            f"Another {n_items[2]} have full coverage but an incomplete smoothing window. "
+            f"Cells without the full neighbourhood checked for slope (0–3): {sum(n_items[:4])}. "
+            "This total includes the preceding counts. "
             "Look at the coverage.tif layer. Check the gradient of nearby rows in the field.")
     if not ref_reason and accepted:
         warning.append(

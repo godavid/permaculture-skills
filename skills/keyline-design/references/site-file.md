@@ -37,6 +37,7 @@ A small cell size in a file does not establish survey accuracy. The preparation 
 
 - `source_spikes` looks for isolated peaks and pits before averaging. A cell must lie beyond all eight neighbours
   by more than 0.5 m and more than twice their range. The whole window must be valid and inside the land.
+  The planner checks the imported `data/dem.tif`. Reprojection during import may already have reduced a spike.
   Check the largest step against the source survey. A real bank or hole can also cause it.
 - `working_grid_repeats` checks for blocks of identical heights before smoothing. It needs at least 100 adjacent
   pairs in each direction. In both directions at least 80% must match and at least three lines must show three
