@@ -97,6 +97,8 @@ STAKE_HEADER = ["line_id", "seq_no", "x", "y", "z_plan_m"]
 METRICS_BASE = {"line_id", "seq_no", "z_measured"}
 CONFIG_KEYS = ["stakeout.*", "guidelines.skew_pct", "bundle.separate_tree_row_and_rip",
                   "bundle.water_rule_flag_only", "bundle.straightness_m"]
+GAP_KEYS = ["pattern.row_spacing_m", "metrics.row_spacing_tol_m",
+            "bundle.foreign_spacing_in_bundle_build", "bundle.wedge_min_spacing_m"]
 DECISION_KEYS = ["keyline_length", "guideline_directions"]
 CLOSING_NOTES = [
     "Stake out the keyline and every guideline with a level or a laser level "
@@ -262,6 +264,10 @@ def skew_history(cfg, paths, steps, step, bundle):
             # reproduced exactly with the current skew.
             if not matches:
                 values_list = {n: r["value"] for n, r in sheet["config"].items()}
+                for name in GAP_KEYS:
+                    item = sheet["config"].get(name, {})
+                    if "exact" in item:
+                        values_list[name] = float(item["exact"])
                 values_list[key_of] = k.value(cfg, key_of)
                 if k.values_hash(values_list, sheet["decisions"]) != e["config_sha256"]:
                     raise ValueError
@@ -908,7 +914,11 @@ def issued_gaps(cfg, paths, pattern, stakes):
             places[r["line_id"]].append((r["x"], r["y"]))
     try:
         limits = stake_clearance.limits(cfg, selected)
-        return stake_clearance.check(selected, limits, {n: shapely.LineString(xy) for n, xy in places.items()})
+        result = stake_clearance.check(selected, limits, {n: shapely.LineString(xy) for n, xy in places.items()})
+        for pair in result["conflicts"]:
+            if pair["planned_m"] < pair["limit_m"] - 1e-6:
+                pair["on_drawing"] = True
+        return result
     except ValueError as error:
         return {"unavailable": str(error)}
 
@@ -1257,8 +1267,7 @@ def main(argv=None):
     report_keys = CONFIG_KEYS
     if gaps is not None:
         remarks.append(stake_clearance.note(gaps))
-        report_keys = CONFIG_KEYS + ["pattern.row_spacing_m", "metrics.row_spacing_tol_m",
-                                     "bundle.foreign_spacing_in_bundle_build", "bundle.wedge_min_spacing_m"]
+        report_keys = CONFIG_KEYS + GAP_KEYS
     if field:
         remarks.append("The issued plan coordinates match. Check the actual measuring location separately."
                             if released else "No issued plan coordinates, so the measurement location is not verified.")
@@ -1281,9 +1290,17 @@ def main(argv=None):
         summary["three_column_field_sheet"] = True
     if not a.guidelines and adopted:
         summary["adopted_04_field_sha256"] = adopted
+    settings = k.config_digest(cfg, report_keys)
+    # The writer rounds floats and maps NaN to null. Keep the exact text where
+    # a later field check would otherwise fail to reproduce the config hash.
+    for name in GAP_KEYS:
+        if name in settings:
+            value = settings[name]["value"]
+            if isinstance(value, float) and (not math.isfinite(value) or round(value, 4) != value):
+                settings[name]["exact"] = repr(value)
     k.write_report(cfg, step, {
         "step": step, "code": code, "guidelines_only": bool(a.guidelines),
-        "config": k.config_digest(cfg, report_keys),
+        "config": settings,
         **({"row_clearance": gaps} if gaps is not None else {}),
         "decisions": {d: k.decision(cfg, d) for d in DECISION_KEYS},
         "lines": sum_lines, "skipped_curved_k0": skipped_items, "field": field,

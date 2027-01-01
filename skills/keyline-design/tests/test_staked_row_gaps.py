@@ -7,7 +7,7 @@ from shapely.geometry import LineString, box
 
 import check_stake_spans as spans
 from conftest import run_it, write_blocks, write_config, write_rows
-from test_stake_out import b_project, write_guide_line
+from test_stake_out import b_project, field_csv, write_guide_line
 
 
 def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
@@ -78,3 +78,34 @@ def test_row_on_a_guideline_keeps_its_planned_curve(project):
     issued = json.loads((p.path_of.report_dir / "09-stakeout.json").read_text())
     assert gap == issued["row_clearance"]
     assert any("No row has its own stakes" in text for text in issued["remarks"])
+
+
+@pytest.mark.parametrize("spacing", [25., 25.000123])
+def test_field_check_after_threshold_change_with_unused_wedge(project, spacing):
+    p = b_project(project, cell=2.)
+    write_config(p, {"pattern.row_spacing_m": spacing, "bundle.foreign_spacing_in_bundle_build": False,
+                     "bundle.wedge_min_spacing_m": float("nan")})
+    write_blocks(p, [box(-60., 170., 60., 220.)], mode="bundle")
+    write_rows(p, [LineString([(-8, 200), (8, 200)]), LineString([(-8, 175), (8, 175)])], mode="bundle")
+    write_guide_line(p, 100.)
+    assert run_it(p, "stake_out") == 0
+    metrics = field_csv(p, .02)
+    write_config(p, {"stakeout.dem_deviation_flag_m": .111})
+    assert run_it(p, "stake_out", "--field", metrics) == 0
+    write_config(p, {"guidelines.skew_pct": .5})
+    assert run_it(p, "stake_out") != 0
+
+
+def test_existing_shortfall_does_not_recommend_the_drawing(project):
+    p = b_project(project, cell=2.)
+    write_config(p, {"pattern.row_spacing_m": 25., "metrics.row_spacing_tol_m": .5})
+    write_blocks(p, [box(-60., 170., 60., 230.)], mode="bundle")
+    write_rows(p, [LineString([(-8, y), (8, y)]) for y in (200, 175, 174)], mode="bundle")
+    write_guide_line(p, 100.)
+    assert run_it(p, "stake_out") == 0
+    issued = json.loads((p.path_of.report_dir / "09-stakeout.json").read_text())
+    pair, = issued["row_clearance"]["conflicts"]
+    assert pair["planned_m"] == pair["chords_m"] == 1.
+    assert pair["a_spans"] == pair["b_spans"] == []
+    assert any("already too close" in t for t in issued["remarks"])
+    assert all("Follow the planned curves" not in t for t in issued["remarks"])
