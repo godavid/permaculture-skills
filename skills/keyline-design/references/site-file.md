@@ -116,6 +116,15 @@ fix what you want to change and run into a new folder. To move rows, change the 
 are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. They then fall more
 steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
 
+### Check an automatic keypoint
+
+The planner also tries measuring the slope over 20% less and 20% more distance on each side of the
+point. With the usual 50 m window these checks use 40 and 60 m. The reasons on the map say where the
+first usable break would be, measured along the same valley. A different break can come first. Walk
+the reach between them before staking. A point outside the original measurement window, a missing
+alternative or a gap inside the measured profile gives a warning. These checks leave the choice in
+place. They do not vary the valley network or test a keypoint chosen by the expert.
+
 ### Read the gaps in a finished plan
 
 `row_spacing_m` is the target inside a group of parallel rows. At the edge of a group, rows from different contours can

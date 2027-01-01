@@ -116,6 +116,12 @@ another CRS; it is reprojected and written to `project.boundary`).
   point and is **not** a keypoint. Read the flags `at_mouth`, `confluence`, `on_workable_area`,
   `in_excluded_strip`. `significant` = 1 means r is low enough and the drop in gradient (`drop_pct`) is at least
   the noise floor of the profile (`noise_floor_pct`). Walk the candidates on site.
+- For a usable A candidate, `A_windows` in the valley report gives the first usable station `s_m`
+  at 0.8 and 1.2 times the gradient window. Both checks repeat the noise and spacing tests.
+  The mouth exclusion is the larger of the configured distance and the trial window. A null
+  station means none passed. A null list means there is a gap inside the measured profile. The check
+  is omitted without a workable area or for a valley with an exception for a named A point in
+  excluded land. An exception in another valley does not affect the check.
 
 ### 04 `draw_guidelines`: keylines and guidelines
 
