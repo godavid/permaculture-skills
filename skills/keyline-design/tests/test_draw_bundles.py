@@ -572,6 +572,18 @@ def test_exclusion_between_bundles_needs_a_turn_even_inside_clearance(project, r
         assert (row, turns) == (plain, original)
 
 
+def test_nearer_inaccessible_row_does_not_hide_a_second_turning_space():
+    area = box(-30, -30, 30, 30).difference(box(2, 2, 3, 3))
+    approach = shapely.Point(0, 0)
+    foreign = draw_bundles.Status(6.)
+    foreign.add_to([LineString([(4, 4), (4, 20)])], [])
+    assert foreign.end_obstacle(approach, area) is None
+    foreign.add_to([LineString([(6, 0), (7, 0)])], [])   # clearance itself is not a conflict
+    assert foreign.end_obstacle(approach, area) is None
+    foreign.add_to([LineString([(5, -3), (5, -20)])], [])
+    assert foreign.end_obstacle(approach, area) == "foreign"
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_foreign_row_across_a_ditch_cannot_supply_turning_space(project, reverse):
     p = project("b", config={"bundle.no_headland_beside_foreign_row": True})

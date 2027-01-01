@@ -397,8 +397,9 @@ class Status:
         if f_tree_index is not None and f_tree_index.query(approach, predicate="intersects").size:
             return "turn"
         if tree_index is not None:
-            idx, d = tree_index.query_nearest(approach, max_distance=self.tight, return_distance=True)
-            for j in idx[d < self.tight]:
+            # A nearer row can be across a ditch while a second one is accessible.
+            idx = tree_index.query(approach, predicate="dwithin", distance=self.tight)
+            for j in idx[shapely.distance(approach, tree_index.geometries[idx]) < self.tight]:
                 if not self.foreign:
                     return "turn"
                 # Clearance still applies across a ditch, but that space is not available.
