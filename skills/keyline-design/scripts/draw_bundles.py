@@ -607,17 +607,24 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
         """Whether the run end beyond which sample point i lies needs a headland (L1): not if a row
         of another bundle closes the run there (and no headland does); it does at the workable area
         boundary, at the end of the line, and on hitting a headland or a row of the same bundle."""
-        if not P.l1 or i < 0 or i >= n_s or not is_inside[i] or not collision_id[i] or collision_fs[i]:
+        if not P.l1 or i < 0 or i >= n_s:
             return True
-        # The next station conflicts with a foreign row. If the approach already
-        # leaves the field before reaching that row's clearance, allow for a turn.
+        # A narrow gap can split a run even when the next station is free.
+        # Only the approach up to the first field edge can affect this end.
         approach = substring(v, s[last_free], s[i])
-        if ctx.workable.covers(approach):
-            return False
+        if is_inside[i] and ctx.workable.covers(approach):
+            return not (collision_id[i] and not collision_fs[i])
         outside = shapely.get_coordinates(approach.difference(ctx.workable))
-        first = shapely.line_locate_point(approach, shapely.points(outside)).min()
-        before = substring(approach, 0., float(first))
-        return not any(a.foreign and a.conflict_detail([before])[0][0] for a in states)
+        if len(outside):
+            first = shapely.line_locate_point(approach, shapely.points(outside)).min()
+            approach = substring(approach, 0., float(first))
+        foreign = False
+        for state in states:
+            row, headland = state.conflict_detail([approach])
+            if headland[0] or (row[0] and not state.foreign):
+                return True
+            foreign |= bool(row[0])
+        return not foreign
 
     mark_it("conflict", int((is_inside & collision).sum()))
     lab[is_inside & collision] = 1

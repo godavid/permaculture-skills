@@ -572,17 +572,19 @@ def test_first_obstacle_decides_whether_a_foreign_conflict_needs_a_turn(project,
         assert (row, turns) == (plain, original)
 
 
-def test_clearance_can_end_before_a_narrow_exclusion_in_the_same_step(project):
+@pytest.mark.parametrize("occupied_station", [False, True])
+def test_clearance_can_end_before_a_narrow_exclusion_in_the_same_step(project, occupied_station):
     p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
     P = draw_bundles.parameters(p.cfg)
     line = k.level_geom(LineString([(-200, 250), (200, 250)]))
     _, xy = k.resample_again(line, P.step)
     x, y = xy[2]
     # The free row starts at x. Heading back towards x-2, the first clearance
-    # ends before x-1.2. Only the second one reaches the occupied station.
+    # ends before x-1.2. Only the optional second one reaches the next station.
     occupied = draw_bundles.Status(6.)
-    occupied.add_to([LineString([(x-.5, y+5.997), (x-.5, y+50)]),
-                     LineString([(x-2, y-5.997), (x-2, y-50)])], [])
+    occupied.add_to([LineString([(x-.5, y+5.997), (x-.5, y+50)])], [])
+    if occupied_station:
+        occupied.add_to([LineString([(x-2, y-5.997), (x-2, y-50)])], [])
     field = k.level_geom(box(-220, 10, 220, 490)).difference(box(x-1.4, y-1, x-1.2, y+1))
     ctx = draw_bundles.Environment(p.surface, field, [], P)
     rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [occupied, draw_bundles.Status(P.tight, foreign=False)], [])
