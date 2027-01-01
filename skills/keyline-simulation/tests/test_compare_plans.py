@@ -76,6 +76,19 @@ def test_controls_keep_soil_and_rain_fixed(tmp_path):
         assert controls["states"][name + "-none"] == dict(soil, multiplier=1, cross_section_m2=0, conducts=False)
 
 
+def test_same_budget_for_rows_and_plans_with_passes(tmp_path):
+    path = folder(tmp_path)
+    original, _ = c.task(path, "loam", 40, 60, sensitivity=True)
+    limited, _ = c.task(path, "loam", 40, 60, sensitivity=True, rip_budget_m=42)
+    assert limited["plans"][0] == {"id": "untreated", "subsoiling": "none"}
+    for p in limited["plans"][1:]:
+        assert p.pop("rip_budget_m") == 42
+    assert limited == original
+    for bad in (True, 0, -1, .0001, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            c.task(path, "loam", 40, 60, rip_budget_m=bad)
+
+
 def test_gain_uses_matching_control_for_each_soil_and_effect():
     def plan(name, shift):
         cases = {}

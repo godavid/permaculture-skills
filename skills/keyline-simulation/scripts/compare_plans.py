@@ -40,7 +40,7 @@ EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still 
 MAX_CELLS = 30_000
 
 
-def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
+def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None):
     """The simulator's task for one design folder. Paths are relative to that folder."""
     plan = json.loads((folder / "result" / "plan.json").read_text(encoding="utf-8"))
     if plan["sketch"] or not plan["plans"]:
@@ -65,6 +65,8 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
     third = minutes * 20
     rains = {"storm": {"role": "search", "starts": "2000-01-01T00:00:00Z", "source": "design storm, invented",
                        "rain": [[third, rain_mm / 6], [third, rain_mm * 2 / 3], [third, rain_mm / 6]]}}
+    if rip_budget_m is not None:
+        simulate.number(rip_budget_m, "rip_budget_m", .001)
     plans = [{"id": "untreated", "subsoiling": "none"}]
     for p in plan["plans"]:
         files = f"plans/{p['id']}"
@@ -74,6 +76,8 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
             item |= {"subsoiling": "everything", "passes": f"{files}/passes.gpkg|passes"}
         if (folder / files / "no-rip.gpkg").exists():    # the stretches that the plan says not to rip
             item["skip"] = f"{files}/no-rip.gpkg|do_not_rip_area"
+        if rip_budget_m is not None:
+            item["rip_budget_m"] = rip_budget_m
         plans.append(item)
     titles = {p["id"]: p["title"] + ("" if p["ok"] else " (draft)") for p in plan["plans"]}
     return {"version": 1, "terrain": terrain, "states": states, "rains": rains, "plans": plans,
@@ -106,12 +110,17 @@ def _ranking(plans, titles, runs, control_ok):
     return lines
 
 
-def table(outcome, titles, soil, rain_mm, minutes):
+def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
     area = outcome["area_m2"]
     base = next(p for p in outcome["plans"] if p["id"] == "untreated")
     loads = {(p, rain) for source, p, rain in new_strips(outcome.get("log", [])) if source == base["id"]}
     lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
              "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
+    if rip_budget_m is not None:
+        lines += [f"**Fixed length:** each treated plan uses {rip_budget_m:g} m of ripping. "
+                  "After breaks and skips, the model keeps the same fraction around the centre of each "
+                  "eligible stretch of that plan. Tree positions stay fixed. This compares length only. "
+                  "Turns, travel time and the number of passes can differ.", ""]
     ranking_cases, control_ok = {}, True
     for state in EMPTY_PORES:
         case = f"{state}.storm"
@@ -249,6 +258,8 @@ def main(argv=None):
     ap.add_argument("--rain", type=float, default=40, help="depth of the storm in mm (default 40)")
     ap.add_argument("--minutes", type=float, default=60, help="length of the storm (default 60)")
     ap.add_argument("--maps", action="store_true", help="also write GeoTIFF maps per plan")
+    ap.add_argument("--rip-budget-m", type=float,
+                    help="compare a fixed total length of ripping in metres on each treated plan")
     ap.add_argument("--sensitivity", action="store_true",
                     help="also test the slot alone and both ripping effects off (three times as many cases)")
     ap.add_argument("--out", type=Path, required=True, help="new folder for the results")
@@ -261,13 +272,13 @@ def main(argv=None):
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
         if out.exists():
             raise FileExistsError(f"The target already exists, give a new folder: {out}")
-        k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity)
+        k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity, rip_budget_m=a.rip_budget_m)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
         note = fit_grid(k)
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
             simulate.run_it(k, out, maps=a.maps)
         outcome = json.loads((out / "outcome.json").read_text(encoding="utf-8"))
-        text = table(outcome, titles, a.soil, a.rain, a.minutes)
+        text = table(outcome, titles, a.soil, a.rain, a.minutes, rip_budget_m=a.rip_budget_m)
         if note:
             text += "\n" + note + "\n"
         (out / "rain.md").write_text(text, encoding="utf-8")

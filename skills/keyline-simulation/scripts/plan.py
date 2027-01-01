@@ -193,7 +193,7 @@ def inputs(k):
     machines = set()
     for p in k["plans"]:
         keys_list(p, ("id", "subsoiling"),
-                ("rows", "tree_spacing_m", "passes", "delta_m", "metrics", "earthwork_metrics", "skip"))
+                ("rows", "tree_spacing_m", "passes", "delta_m", "metrics", "earthwork_metrics", "skip", "rip_budget_m"))
         title(p["id"])
         if p["id"] in plans:
             raise ValueError("Duplicate plan id.")
@@ -207,6 +207,12 @@ def inputs(k):
             raise ValueError("Tree rows need tree_spacing_m; the geometry check (metrics) needs rows.")
         if "rows" in p:
             number(p["tree_spacing_m"], "tree_spacing_m", 1e-3)
+        if "rip_budget_m" in p:
+            number(p["rip_budget_m"], "rip_budget_m", .001)
+            if p["subsoiling"] == "none":
+                raise ValueError("rip_budget_m needs a plan with subsoiling.")
+            if "metrics" in p:
+                raise ValueError("A rip_budget_m comparison cannot use the full drawing's metrics for selection.")
         if "metrics" in p:
             m = read_file(p["metrics"])
             machines.add((m["sha256"]["config"], m["min_turning_radius_m"], m["machine_width_m"]))
@@ -366,11 +372,29 @@ def soil_side_offset(f):
         raise ValueError("The smallest side offset does not match that of the chosen places.")
 
 
+def centre_pieces(parts, budget, ident):
+    """Allocate one budget across rows and passes, after all breaks and skips."""
+    length = math.fsum(g.length for _, g in parts)
+    if budget > length + 1e-8:
+        raise ValueError(f"{ident}: only {length:.6f} m is available for {budget:g} m of ripping.")
+    if budget >= length:
+        return parts
+    margin = (1 - budget / length) / 2
+    result = []
+    for row_id, g in parts:
+        piece = substring(g, margin, 1 - margin, normalized=True)
+        if piece.length <= 1e-7:
+            raise ValueError(f"{ident}: the centre of {row_id} is too short. Increase rip_budget_m.")
+        result.append((row_id, piece))
+    return result
+
+
 def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=False):
     z, output, incoming, cells = earthwork(t, p, forbidden)
     work_dist = {}
     rim, surfaces, straightening = [], [], []
     original_length = 0.
+    parts = []
     seen = np.zeros(t.is_inside.size, dtype=bool)
     strips, trees = [], None
     lengths = {"rows": 0., "passes": 0.}
@@ -461,26 +485,27 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
                 raise ValueError(f"The edge of the subsoiling leaves the area or touches a forbidden area: {k}")
         for row_line in df.itertuples():
             pieces = [row_line.geometry] if skip_it is None else shapely.get_parts(row_line.geometry.difference(skip_it))
-            for g in pieces:
-                if g.is_empty or g.length <= 1e-7:
-                    continue
-                original_length += g.length
-                if width_value is not None and strip_spacing != 0:
-                    g, repair_fix = strip_axis(g, width_value)
-                    if repair_fix:
-                        if g.buffer(width_value/2, cap_style="flat", join_style="mitre").intersects(forbidden):
-                            raise ValueError("Local straightening of the strip touches an exclusion.")
-                        straightening.extend(repair_fix)
-                l = chain(t, z, g) if strip_spacing == 0 else strip_profile(t, z, g, strip_spacing, width_value, half_spacing, rim)
-                c = l[:, 0].astype(int)
-                # The engine handles a short A-B-A return along one arc.
-                if width_value is None or strip_spacing == 0:
-                    if seen[c].any():
-                        raise ValueError(f"{row_line.id}: overlapping or returning subsoiling. Use a finer grid.")
-                    seen[c] = True
-                if width_value is not None:
-                    surfaces.append(g.buffer(width_value/2, cap_style="flat", join_style="mitre"))
-                strips.append(l)
+            parts.extend((row_line.id, g) for g in pieces if not g.is_empty and g.length > 1e-7)
+    if "rip_budget_m" in p:
+        parts = centre_pieces(parts, p["rip_budget_m"], p["id"])
+    for row_id, g in parts:
+        original_length += g.length
+        if width_value is not None and strip_spacing != 0:
+            g, repair_fix = strip_axis(g, width_value)
+            if repair_fix:
+                if g.buffer(width_value/2, cap_style="flat", join_style="mitre").intersects(forbidden):
+                    raise ValueError("Local straightening of the strip touches an exclusion.")
+                straightening.extend(repair_fix)
+        l = chain(t, z, g) if strip_spacing == 0 else strip_profile(t, z, g, strip_spacing, width_value, half_spacing, rim)
+        c = l[:, 0].astype(int)
+        # The engine handles a short A-B-A return along one arc.
+        if width_value is None or strip_spacing == 0:
+            if seen[c].any():
+                raise ValueError(f"{row_id}: overlapping or returning subsoiling. Use a finer grid.")
+            seen[c] = True
+        if width_value is not None:
+            surfaces.append(g.buffer(width_value/2, cap_style="flat", join_style="mitre"))
+        strips.append(l)
     if surfaces:
         # The side offset measured to the machine does not protect the wider subsoiling.
         # Only the actual strip, after skipping and straightening, is checked.
@@ -502,4 +527,9 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
                 tree_count=0 if trees is None else int(len(trees[0])))
     if "metrics" in p and meta["tree_count"] != m["tree_count"]:
         raise ValueError("The number of tree positions differs from the geometry check.")
+    if "rip_budget_m" in p:
+        budget = p["rip_budget_m"]
+        if abs(meta["subsoiling_m"] - budget) > min(.001, budget * 1e-5):
+            raise ValueError(f"{p['id']}: the measured strips total {meta['subsoiling_m']:.6f} m after fitting. "
+                             f"Choose another ripping length instead of {budget:g} m.")
     return merge_up(z, t.n), strips, trees, meta
