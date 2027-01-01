@@ -73,7 +73,9 @@ class ControlsTest(TestCase):
         guide = shapely.LineString([(0, 10), (SIDE, 10)])
         self.assertEqual(parallel_rows(guide, shapely.Polygon(), self.p), [])
         rows = parallel_rows(guide, shapely.box(0, 0, SIDE, SIDE * 3), self.p)
-        np.testing.assert_allclose([r.centroid.y for r in rows], np.arange(10, SIDE * 3, 22), rtol=0, atol=1e-8)
+        # The inset area includes its boundary, including the last parallel at 780 m.
+        expected = np.arange(10, SIDE * 3 + 1, 22)
+        np.testing.assert_allclose([r.centroid.y for r in rows], expected, rtol=0, atol=1e-8)
 
     def test_unrelated_guide_cannot_seed_the_benchmark(self):
         with self.assertRaisesRegex(ValueError, "benchmark square"):
