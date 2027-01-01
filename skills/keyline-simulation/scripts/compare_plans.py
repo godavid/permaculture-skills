@@ -129,6 +129,43 @@ def table(outcome, titles, soil, rain_mm, minutes):
         "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
 
 
+def fit_grid(task):
+    """Choose once, before testing any plan. Keep the original grid whenever it fits."""
+    terrain = task["terrain"]
+    n = terrain["merging"]
+    # Bound both the native raster check and the number of candidate grids.
+    if n not in (2, 3, 4) or "offset" in terrain:
+        return ""
+    try:
+        simulate.water_grid(task)
+        return ""
+    except ValueError as original:
+        # A coarser block can extend beyond the surveyed strip. Never use a shift
+        # to hide a hole in the land or its drainage rim on the source grid.
+        try:
+            simulate.water_grid({"terrain": dict(terrain, merging=1)})
+        except ValueError:
+            raise original from None
+        for size in (n, n - 1):
+            for y in range(size):
+                for x in range(size):
+                    if (size, x, y) == (n, 0, 0):
+                        continue
+                    candidate = dict(terrain, merging=size, offset=[x, y])
+                    try:
+                        grid = simulate.water_grid({"terrain": candidate})
+                    except ValueError:
+                        continue
+                    if grid.is_inside.sum() > 2 * MAX_CELLS:
+                        continue
+                    task["terrain"] = candidate
+                    return (f"The original {n} × {n} grid blocks did not fit the elevation data. All plans use "
+                            f"{size} × {size} blocks with an offset of {x} columns and {y} rows. "
+                            "The original elevation cells and their drainage rim passed the coverage check. "
+                            "A different grid can change the result.")
+        raise
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path, help="output folder of make_plan")
@@ -148,10 +185,13 @@ def main(argv=None):
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
         k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
+        note = fit_grid(k)
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
             simulate.run_it(k, out, maps=a.maps)
         outcome = json.loads((out / "outcome.json").read_text(encoding="utf-8"))
         text = table(outcome, titles, a.soil, a.rain, a.minutes)
+        if note:
+            text += "\n" + note + "\n"
         (out / "rain.md").write_text(text, encoding="utf-8")
     except (OSError, ValueError, RuntimeError, ArithmeticError, KeyError) as error:
         print(f"Error: {error}", file=sys.stderr)
