@@ -103,11 +103,12 @@ def test_guide_and_offset_rows_are_summarised_separately(project, capsys):
     assert [table[i]["row_no"] for i in ("K1-k-1", "K1-k0", "K1-k+1")] == ["1", "2", "3"]
     # An offset row has no planned level; its departure is from its own median height.
     assert table["K1-k+1"]["planned_level_m"] == ""
-    assert abs(float(table["K1-k+1"]["max_dev_m"])) == pytest.approx(SLOPE * 3, abs=1e-3)
+    # (The row is 120.15 m long: the samples at 120 m and at the end move the median by half a step.)
+    assert abs(float(table["K1-k+1"]["max_dev_m"])) == pytest.approx(SLOPE * 3, abs=5e-3)
     assert float(table["K1-k-1"]["max_dev_m"]) == pytest.approx(0.0, abs=1e-3)
     assert report["guide"]["rows"] == 1 and report["offset"]["rows"] == 2
     assert report["guide"]["max_dev_m"] == pytest.approx(0.0, abs=1e-3)
-    assert abs(report["offset"]["max_dev_m"]) == pytest.approx(SLOPE * 3, abs=1e-3)
+    assert abs(report["offset"]["max_dev_m"]) == pytest.approx(SLOPE * 3, abs=5e-3)
     assert report["guide"]["rows_beyond_tolerance"] == 0
     assert "rows_beyond_tolerance" not in report["offset"]
     assert {(r["row_no"], r["kind"]) for r in report["rows"]} == {(1, "offset"), (2, "guide"), (3, "offset")}
@@ -116,6 +117,12 @@ def test_guide_and_offset_rows_are_summarised_separately(project, capsys):
     assert "not level by design" in text[offset_at:]
     assert "never counted as beyond the tolerance" in text[offset_at:] and "no tolerance applies" not in text
     assert "straightened on purpose" not in text and report["guide"]["straightened_on_purpose"] is False
+    # The tolerance belongs to the guide rows only: no share of an offset row or of the offset group.
+    assert [table[i]["within_tol_share"] for i in ("K1-k-1", "K1-k+1")] == ["", ""]
+    assert float(table["K1-k0"]["within_tol_share"]) == 1.0
+    assert report["offset"]["within_tol_share"] is None and report["guide"]["within_tol_share"] == 1.0
+    offset_section = text[offset_at:text.index("The raw contour")]
+    assert "%" not in offset_section and "100 % of the samples within" in text[guide_at:offset_at]
 
 
 def test_tolerance_share_and_override(project, capsys):
@@ -192,6 +199,19 @@ def test_another_raster_is_measured_and_named(project, capsys):
     assert report["rows"][0]["samples"] == 13
 
 
+def test_samples_lie_at_the_requested_chainages_and_at_the_end(project, capsys):
+    # A 39 m row on its contour and a model that is 1 m higher around chainage 20 m only.
+    p = project("b")
+    folder = finished_plan(p, [line(300, 0, 39)], level_m=LEVEL)
+    x = p.surface.grid_xy()[0] - 650000    # local coordinates: the chainage of this row
+    write_raster(p, "data/bump.tif", p.surface.z + np.where(np.abs(x - 20) < 2, 1.0, 0.0))
+    code, _, table, report = measure(folder, capsys, "--dem", folder / "data" / "bump.tif", "--step", 20)
+    assert code == 0
+    assert report["rows"][0]["samples"] == 3    # 0, 20 and the end at 39 m
+    assert float(table["K1-k0"]["max_dev_m"]) == pytest.approx(1.0, abs=1e-3)
+    assert float(table["K1-k0"]["worst_at_m"]) == pytest.approx(20.0, abs=0.01)
+
+
 def test_failed_plan_is_a_draft(project, capsys):
     folder = finished_plan(project("b"), [line(300)], level_m=LEVEL, ok=False)
     # A failed plan is never the recommended one: it is named, and it needs no --draft here.
@@ -263,6 +283,10 @@ def test_raster_of_another_projection_or_unit_is_refused(project, capsys):
         raster.units = ("ft",)
     assert measure_level.main([str(folder), "--dem", str(other)]) == 1
     assert "'ft'" in capsys.readouterr().err
+    # Feet declared by a vertical CRS, not by the unit of the band.
+    common.Surface(p.surface.z, p.surface.transform, "EPSG:23700+6360").write_grid(other)
+    assert measure_level.main([str(folder), "--dem", str(other)]) == 1
+    assert "other.tif" in capsys.readouterr().err
     assert not (folder / "result" / "long-level.csv").exists()
 
 

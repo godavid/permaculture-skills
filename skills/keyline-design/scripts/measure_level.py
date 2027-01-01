@@ -4,8 +4,9 @@
         [--tolerance <m>] [--dem <file>] [--step <m>]
 
 The drawn guide row is a smoothed, straightened and extended contour. This tool samples the FINAL
-rows of `plans/<id>/pattern.gpkg|rows` every `--step` metres (default 2) on a terrain model and
-reports the departure of each row, so that it can be seen before the rows are staked out.
+rows of `plans/<id>/pattern.gpkg|rows` on a terrain model, at the chainages 0, step, 2·step, …
+(`--step`, default 2 m) and at the end of the row, and reports the departure of each row, so that it
+can be seen before the rows are staked out.
 
 Surface: `<folder>/raster/work-dem.tif`, the surface the guides were traced on. `--dem` measures
 another raster instead (for example `data/dem.tif`): heights in metres, in the projection of the
@@ -29,7 +30,8 @@ Tolerance: `guidelines.contour_tol_m` of the plan's configuration, or `--toleran
 Output: `<out>/<name>-level.csv` (`row_no,row,kind,length_m,planned_level_m,max_dev_m,p90_dev_m,
 mean_abs_dev_m,within_tol_share,worst_at_m`; `max_dev_m` is the signed departure of the largest
 size, at the chainage `worst_at_m` from the row's first vertex; `p90_dev_m` and `mean_abs_dev_m`
-are of the absolute departure) and `<out>/<name>-level.json` (tolerance, surface, one summary for
+are of the absolute departure; `within_tol_share` is empty for an offset row, and null for the
+offset group in the JSON) and `<out>/<name>-level.json` (tolerance, surface, one summary for
 the guide rows and one for the offset rows, the samples and the samples without a height of every
 row, assumptions). `<out>` is `<folder>/result` unless `--out` is given. No other file is changed.
 
@@ -52,6 +54,7 @@ import sys
 
 import numpy as np
 import rasterio
+import shapely
 
 import common
 import plan_io
@@ -95,9 +98,20 @@ def guide_levels(plan):
         raise bad_input(f"{path}|guideline_lines cannot be read: {error}") from None
 
 
+def sample(surface, line, step):
+    """Heights at the chainages 0, step, 2·step, … and at the end of the line. Output: dict(s, x, y,
+    z, L), as common.sampling_step, which stretches the step and so can pass over a departure."""
+    L = float(line.length)
+    s = np.arange(0.0, L, step)
+    s = np.append(s[s < L - 1e-9], L)
+    p = shapely.get_coordinates(shapely.line_interpolate_point(line, s))
+    return {"s": s, "x": p[:, 0], "y": p[:, 1], "z": surface.z_xy(p[:, 0], p[:, 1]), "L": L}
+
+
 def statistics(s, dev, tolerance):
     """The figures of one row or of one group. Input: s (chainage, m), dev (signed departure, m;
-    NaN where the sample has no height), tolerance (m). Statistics use the samples with a height."""
+    NaN where the sample has no height), tolerance (m; None where none applies: no share within it).
+    Statistics use the samples with a height."""
     has = np.isfinite(dev)
     out = {"samples": int(dev.size), "missing_samples": int(dev.size - has.sum()), "max_dev_m": math.nan,
            "p90_dev_m": math.nan, "mean_abs_dev_m": math.nan, "within_tol_share": math.nan, "worst": None}
@@ -105,8 +119,9 @@ def statistics(s, dev, tolerance):
         size = np.abs(dev[has])
         worst = int(np.flatnonzero(has)[np.argmax(size)])
         out.update(max_dev_m=float(dev[worst]), p90_dev_m=float(np.percentile(size, 90)),
-                   mean_abs_dev_m=float(size.mean()), within_tol_share=float(np.mean(size <= tolerance)),
-                   worst=worst, worst_at_m=float(s[worst]))
+                   mean_abs_dev_m=float(size.mean()), worst=worst, worst_at_m=float(s[worst]))
+        if tolerance is not None:
+            out["within_tol_share"] = float(np.mean(size <= tolerance))
     return out
 
 
@@ -151,7 +166,7 @@ def measure(a):
     table, rows, groups = [], [], {"guide": [], "offset": []}
     for r, guide in zip(plan.rows.itertuples(), is_guide):
         kind = "guide" if guide else "offset"
-        m = common.sampling_step(surface, r.geometry, step)
+        m = sample(surface, r.geometry, step)
         z = m["z"]
         if guide:
             planned = levels.get(str(r.block_id))
@@ -165,7 +180,7 @@ def measure(a):
             planned = None
             reference = float(np.nanmedian(z)) if np.isfinite(z).any() else math.nan
         dev = z - reference
-        f = statistics(m["s"], dev, tolerance)
+        f = statistics(m["s"], dev, tolerance if guide else None)
         groups[kind].append((r, m["L"], m["s"], dev, f))
         table.append({"row_no": r.row_no, "row": r.id, "kind": kind, "length_m": text(m["L"], 2),
                       "planned_level_m": text(planned, 3), "max_dev_m": text(f["max_dev_m"], 4),
@@ -177,7 +192,8 @@ def measure(a):
     summaries = {}
     for kind, members in groups.items():
         f = statistics(np.concatenate([s for *_, s, _, _ in members] or [np.empty(0)]),
-                       np.concatenate([dev for *_, dev, _ in members] or [np.empty(0)]), tolerance)
+                       np.concatenate([dev for *_, dev, _ in members] or [np.empty(0)]),
+                       tolerance if kind == "guide" else None)
         summary = {"rows": len(members), "length_m": rounded(sum(L for _, L, *_ in members), 2),
                    "samples": f["samples"], "missing_samples": f["missing_samples"],
                    **{key: rounded(f[key]) for key in ("max_dev_m", "p90_dev_m", "mean_abs_dev_m", "within_tol_share")},
@@ -217,9 +233,12 @@ def measure(a):
             "context only, and it is never counted as beyond the tolerance.",
             "The tolerance default (guidelines.contour_tol_m, 0.05 m) is an inference of this repository "
             "(M-E1, S-23), not a sourced limit.",
-            "The share within the tolerance is the share of the evenly spaced samples that have a height; it "
-            "stands for the share of the length (inference). Samples without a height (outside the raster or "
-            "no data) are counted and are left out of the figures.",
+            "Rows are sampled at the chainages 0, step, 2·step, … and at their end, so the last interval of a "
+            "row can be shorter than the step.",
+            "The share within the tolerance is given for guide rows only. It is the share of the samples that "
+            "have a height, the end sample counting like any other; it stands for the share of the length "
+            "(inference). Samples without a height (outside the raster or no data) are counted and are left out "
+            "of the figures.",
             "Informational only: this report changes no verdict of the plan.",
         ],
         "table": table,
@@ -243,8 +262,9 @@ def print_group(title, summary, table, rows, tolerance, guide):
         line += "; no sample has a height"
     else:
         line += (f"; largest departure {summary['max_dev_m']:+.3f} m (row {summary['worst_row_no']} at "
-                 f"{summary['worst_at_m']:.0f} m), p90 {summary['p90_dev_m']:.3f} m, mean {summary['mean_abs_dev_m']:.3f} m; "
-                 f"{100 * summary['within_tol_share']:.0f} % of the samples within {tolerance:g} m")
+                 f"{summary['worst_at_m']:.0f} m), p90 {summary['p90_dev_m']:.3f} m, mean {summary['mean_abs_dev_m']:.3f} m")
+        if guide:
+            line += f"; {100 * summary['within_tol_share']:.0f} % of the samples within {tolerance:g} m"
     if guide:
         line += f"; {summary['rows_beyond_tolerance']} row(s) beyond the tolerance"
     print(line + ".")
