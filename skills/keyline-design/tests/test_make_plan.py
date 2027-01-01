@@ -137,6 +137,26 @@ def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
 
 
+def test_fitted_water_retry_has_distinct_files(tmp_path, monkeypatch):
+    project = m.Project(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "logs").mkdir()
+    a = dict(spacing=24, width=4, trees=5, between=None)
+    rule = dict(m.CUT_FOR_WATER, guidelines__skew_pct=.2)
+
+    def stop(script, *args, config, log, **kwargs):
+        assert script == "draw_variant" and args[args.index("--target") + 1] == f"plans/{name}"
+        assert config == f"config/{name}.toml" and log == f"plan-{name}"
+        (tmp_path / "logs" / f"{log}.txt").write_text("stopped")
+        raise m.SiteError("stopped")
+
+    monkeypatch.setattr(project, "run", stop)
+    for name, settings in [("water-fitted-graded", rule),
+                           ("water-fitted-graded-narrow", dict(rule, block__max_offset_shift_m=48))]:
+        result = m.draw(project, a, "water", settings, "fitted")
+        assert result["id"] == name and result["error"] == "stopped"
+
+
 @pytest.mark.parametrize("result", [
     "pass", "risk", "turn", "error", "fixed", "limit", "no_recheck", "no_headland", "other_plan"])
 def test_retry_a_failed_water_drawing_with_narrower_groups(tmp_path, monkeypatch, result):
