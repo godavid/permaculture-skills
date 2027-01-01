@@ -21,6 +21,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 
 import geopandas as gpd
@@ -286,6 +287,9 @@ class Project:
         self.config["decisions"] = {}
         self.reasons = []
         self.fixed = set()    # settings that the expert fixed
+        # Plans are drawn on several threads. On macOS a process started while another thread is inside
+        # GDAL can hang for ever in PROJ's fork handler, so only one of the two may happen at a time.
+        self.gdal = threading.Lock()
 
     def set(self, key, value):
         section, _, name = key.partition(".")
@@ -318,14 +322,17 @@ class Project:
 
     def run(self, script, *args, allowed=(0,), config="keyline.toml", log=None):
         command = [sys.executable, "-B", str(SCRIPTS / f"{script}.py"), "--config", config, *map(str, args)]
-        done = subprocess.run(command, cwd=self.folder, capture_output=True, text=True)
+        with self.gdal:
+            process = subprocess.Popen(command, cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with process:
+            output = "".join(process.communicate())
         logs = self.folder / "logs"
         logs.mkdir(exist_ok=True)
-        (logs / f"{log or script}.txt").write_text(done.stdout + done.stderr, encoding="utf-8")
-        if done.returncode not in allowed:
-            tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-6:])
-            raise SiteError(f"The step {script} stopped (code {done.returncode}).\n{tail}")
-        return done.returncode
+        (logs / f"{log or script}.txt").write_text(output, encoding="utf-8")
+        if process.returncode not in allowed:
+            tail = "\n".join(output.strip().splitlines()[-6:])
+            raise SiteError(f"The step {script} stopped (code {process.returncode}).\n{tail}")
+        return process.returncode
 
     def layer(self, file, name):
         path = self.folder / file
@@ -451,8 +458,9 @@ def draw(project, a, family, rule, style):
     except (SiteError, OSError):
         log = (project.folder / "logs" / f"plan-{name}.txt").read_text(encoding="utf-8").strip().splitlines()
         return dict(id=name, family=family, ok=False, error=log[-1] if log else "the drawing step gave no result")
-    rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
-    water = water_check(project, f"plans/{name}")
+    with project.gdal:
+        rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
+        water = water_check(project, f"plans/{name}")
     curves = min((c["min_radius_m"] for c in s["curve"]), default=math.inf)
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"],
