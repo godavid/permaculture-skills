@@ -34,6 +34,25 @@ Units are metres and seconds. A block of rain with depth `P` puts `P × (cell ar
 | `max_strip_peak_l_s`, `max_strip_throughflow_m3` | Largest flow carried along a strip. |
 | `tree_mean_mm`, `tree_lower_tenth_mm` | Infiltration at the tree sites. Information only. |
 
+The **Modelled rip pieces** table in `rain.md` lists each plan once. The model counts the separate pieces
+of rows and passes left after rip breaks, skips and any length limit. It measures their centrelines
+before fitting strips to the grid. Each piece counts once in the median, regardless of its length.
+The plan records `nominal_subsoiling_m` (total), `nominal_piece_count`, `nominal_shortest_piece_m`
+and `nominal_median_piece_m`. With no pieces the last two values are `null` and appear as dashes.
+Equal totals can cover different numbers of pieces. Their ends alone cannot tell you where or how
+often a machine turns, how many passes it makes or how long the work takes.
+
+In `rain.md`, **Treated area** uses the cells inside the modelled land as the denominator. The momentum
+model fits each strip after breaks, skips and any length limit. It rejects overlapping strips and divides
+the area in each cell by the strip width to get the length used there. Multiplying each case's summed
+length (`subsoiling_m`) by its own width recovers that area to report precision. The engine can trim
+floating-point excess in full cells. The slot alone counts as treatment. With both effects off there is none.
+
+**Change vs no ripping** is the change in `outflow_m3` divided by untreated outflow for the same soil,
+storm and assumptions. The report uses unrounded volumes and omits the percentage when the untreated
+volume rounds to zero whole cubic metres. Any outside catchment area (`outer_m2`) is separate from the
+grid area. The model adds only the fraction of its rain specified by `outer_fraction`.
+
 With `--maps` the maps show infiltration, final surface and strip water, maximum surface depth, time under at least 5 mm of water, outflow, throughflow, net flux, edge and surface peak discharge, strip throughflow and peak, and the net surface and strip exchange between cells. Gross throughflow counts the same water again in every cell it passes.
 
 ## When a variant is kept
@@ -50,6 +69,9 @@ In detail, a candidate must pass all of these, both against the base (the first 
 6. With earthwork, it also passes against the same plan without earthwork.
 
 Plans are tried in list order, so the order matters. The search does not find a proven optimum.
+
+To continue or verify a saved search, use the same program version and environment that produced it.
+The simulator checks the program files against the saved hashes, even for changes to reported measurements.
 
 **Confirmation.** After the search, run `--verification`. The base and the kept plan run on the verification rains, which the search did not use, and the same conditions apply. If `confirmed` is false, the plan is not accepted and no second candidate is taken from those rains. Do not tune a new variant on a verification rain you have already seen. The program locks the search folder, but it cannot stop you from reusing a rain elsewhere.
 

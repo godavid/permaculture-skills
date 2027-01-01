@@ -3,10 +3,12 @@ import json
 import sys
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
+from shapely import LineString, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import compare_plans as c
@@ -62,6 +64,7 @@ def test_gain_per_km_uses_the_simulated_rip_length():
     assert "inf%" not in text and "nan" not in text.lower()
     assert "| All skipped | 0.0 mm | +0.0 m³ |" in text
     assert "Slot alone" not in text
+    assert "Modelled rip pieces" not in text  # Earlier results did not record individual pieces.
     for length in (12.5, .001):
         outcome["plans"] = [plan("untreated", 0, 1), plan("short", length, 2)]
         text = c.table(outcome, {"short": "Short"}, "loam", 40, 60, rip_budget_m=length)
@@ -92,6 +95,72 @@ def test_same_budget_for_rows_and_plans_with_passes(tmp_path):
     for bad in (True, 0, -1, .0001, np.nan, np.inf):
         with pytest.raises(ValueError):
             c.task(path, "loam", 40, 60, rip_budget_m=bad)
+
+
+@pytest.mark.parametrize("budget, expected", [([], "0.4 m² (10.0%)"), (["--rip-budget-m", "0.5"], "0.2 m² (5.0%)")])
+def test_rain_report_measures_the_fitted_strip_on_the_water_grid(tmp_path, monkeypatch, budget, expected):
+    path = folder(tmp_path, area_ha=.000324, plans=[
+        dict(id="one", title="Rows", ok=True, tree_spacing_m=4, passes_m=None)])
+    monkeypatch.chdir(path)
+    rows = path / "plans" / "one"
+    rows.mkdir(parents=True)
+    (path / "data").mkdir()
+
+    def write(file, layer, geometry):
+        gpd.GeoDataFrame({"id": [1]}, geometry=[geometry], crs="EPSG:32633").to_file(file, layer=layer)
+
+    # The polygon covers 3.24 m², but the four water cells cover 4 m².
+    # The strip straddles two rows of cells. Skipping the middle leaves 1 m.
+    write(path / "data/boundary.gpkg", "boundary", box(1.1, 1.1, 2.9, 2.9))
+    write(rows / "pattern.gpkg", "rows", LineString([(1.25, 2), (2.75, 2)]))
+    write(rows / "no-rip.gpkg", "do_not_rip_area", box(1.75, 1, 2.25, 3))
+    assert c.main([str(path), "--soil", "loam", "--sensitivity", "--out", "rain", *budget]) == 0
+    text = (path / "rain/rain.md").read_text(encoding="utf-8")
+    assert "The grid covers 4.0 m²" in text
+    assert "assumes no inflow from outside" in text
+    assert text.count("## Modelled rip pieces") == 1
+    assert text.count("| No ripping | 0 m | 0 | – | – |") == 1
+    pieces = "0.5 m | 2 | 0.25 m | 0.25 m" if budget else "1 m | 2 | 0.5 m | 0.5 m"
+    assert text.count(f"| Rows | {pieces} |") == 1
+    for run in ("Main run", "Slot alone"):
+        assert text.count(f"| {run} | Rows | {expected} |") == 2
+    assert text.count("| Both effects off | Rows | 0 m² (0.0%) |") == 2
+    assert text.count("| No ripping | 0 m² (0.0%) |") == 6
+
+
+def test_nominal_pieces_distinguish_tiny_lengths_from_no_ripping():
+    case = dict(subsoiling_m=0., infiltration_m3=1., outflow_m3=0., lower_quarter_mm=0., cv=0., peak_l_s=0.)
+    base = dict(id="untreated", cases={s + ".storm": case for s in c.EMPTY_PORES},
+                nominal_subsoiling_m=0., nominal_piece_count=0, nominal_shortest_piece_m=None, nominal_median_piece_m=None)
+    rows = dict(id="rows", cases={s + ".storm": dict(case, subsoiling_m=.001) for s in c.EMPTY_PORES},
+                nominal_subsoiling_m=.001, nominal_piece_count=4, nominal_shortest_piece_m=.0001, nominal_median_piece_m=.0002)
+    outcome = dict(area_m2=1000, cell_m=1, plans=[base, rows])
+    text = c.table(outcome, {"rows": "Rows (draft)"}, "loam", 40, 60, rip_budget_m=.001)
+    assert "| Rows (draft) | 0.001 m | 4 | <0.001 m | <0.001 m |" in text
+
+
+def test_outflow_uses_matching_unrounded_reference_and_strip_width(tmp_path):
+    task, _ = c.task(folder(tmp_path), "loam", 40, 60, sensitivity=True)
+    states = task["states"]
+    states["wet"]["width_m"] = .8
+    states["moist-slot"]["width_m"] = .2
+    base, rows = [dict(id=name, cases={}, subsoiling_m=999, nominal_subsoiling_m=999)
+                  for name in ("untreated", "one")]
+    for state, before, after in [("moist", 10.4, 7.8), ("moist-slot", 40, 50), ("moist-none", 12, 12),
+                                 ("wet", 0, 2), ("wet-slot", .49, 4), ("wet-none", .5, .5)]:
+        case = dict(infiltration_m3=10, subsoiling_m=0, outflow_m3=before, lower_quarter_mm=0, cv=0, peak_l_s=0)
+        base["cases"][state + ".storm"] = case
+        rows["cases"][state + ".storm"] = dict(case, subsoiling_m=50 if state == "wet" else 100, outflow_m3=after)
+    outcome = dict(area_m2=1000, outer_m2=1234, cell_m=1, plans=[base, rows])
+    text = c.table(outcome, {"one": "Rows"}, "loam", 40, 60, states=states)
+    assert "1,234.0 m² of outside catchments" in text and "assumes no inflow" not in text
+    assert "| Main run | No ripping | 0 m² (0.0%) | 10 m³ | – |" in text
+    assert "| Main run | Rows | 40.0 m² (4.0%) | 8 m³ | -25.0% |" in text
+    assert "| Slot alone | Rows | 20.0 m² (2.0%) | 50 m³ | +25.0% |" in text
+    assert "| Both effects off | Rows | 0 m² (0.0%) | 12 m³ | 0.0% |" in text
+    assert "| Main run | Rows | 40.0 m² (4.0%) | 2 m³ | – |" in text
+    assert "| Slot alone | Rows | 40.0 m² (4.0%) | 4 m³ | – |" in text
+    assert "| Both effects off | Rows | 0 m² (0.0%) | <1 m³ | – |" in text
 
 
 def test_gain_uses_matching_control_for_each_soil_and_effect():
