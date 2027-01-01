@@ -15,6 +15,9 @@ Every sheet shows the boundary, the rows with their plan_io row number at both e
 start of each row (tree 1), the tree positions, the do-not-rip stretches, a north arrow (grid north
 of the plan's projection), the scale, a title block and the legend.
 
+A subsoiling plan has no trees: its rows are ripped lines. The drawing of such a plan is titled
+"Ripping plan", has no tree marks and no species legend, and species files are not read.
+
 Species. When `<species dir>/<name>-species.csv` (`row_no,row,tree,species,x,y,lon,lat`; an empty
 `species` leaves the position empty) is there, each species code gets its own black-and-white symbol
 and the legend gives its name (from `<name>-planting-list.csv`, `species,name,trees,rows`) and its
@@ -22,8 +25,9 @@ count. The default folder is `<folder>/result`. Positions that differ from the p
 belong to another drawing of the plan: the tool stops. Without the file the trees are plain dots.
 
 Exit codes: 0 done; 1 bad input (unreadable folder or species files, stale species, a wrong
-`--scale` or `--paper`, a legend that does not fit the paper) or an output that cannot be
-written; 2 no plan to use (see plan_io), for example a failed plan without `--draft`.
+`--scale` or `--paper`, a legend that does not fit the paper: the message lists the papers that hold it)
+or an output that cannot be written; 2 no plan to use (see plan_io), for example a failed plan without
+`--draft`.
 """
 from __future__ import annotations
 
@@ -159,7 +163,7 @@ def path_data(points):
 
 
 def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
-    """One sheet as an SVG text.
+    """One sheet as an SVG text, or None when the title block and the legend do not fit beside the map.
 
     Input: plan (plan_io.Plan), marks ([(x, y, symbol index or None, code)] in the plan's
     projection), legend ([(symbol index or None, code, text)] of the trees, or the notes as
@@ -180,8 +184,10 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
         return f'<path class="{css}" d="{d}"/>' if d else ""
 
     view = shapely.box(west, south, east, north)
+    ripping = plan.use == "subsoiling"      # no trees: the rows are the lines that the plough rips
+    kind = "Ripping plan" if ripping else "Planting drawing"
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" '
-           f'viewBox="0 0 {width} {height}" role="img" aria-label="Planting drawing, sheet {number} of '
+           f'viewBox="0 0 {width} {height}" role="img" aria-label="{kind}, sheet {number} of '
            f'{len(all_windows)}, north is up">']
     if plan.draft:
         cx, cy = MARGIN + map_w / 2, MARGIN + map_h / 2
@@ -234,7 +240,7 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
         return lambda x, y: f'<line class="{css}" x1="{x - 3:.1f}" y1="{y:.1f}" x2="{x + 3:.1f}" y2="{y:.1f}"/>'
 
     say(plan.label, "t", chars=28, step=4.6)
-    say("Planting drawing", "b")
+    say(kind, "b")
     if plan.draft:
         say("DRAFT: the plan failed its checks. Not for marking out.", "b")
     say(f"Plan {plan.id}, drawing {plan.fingerprint}")
@@ -258,9 +264,11 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
     y += 3.0
     say("Legend", "b")
     entry(stroke("boundary"), "Boundary of the land")
-    entry(stroke("row"), "Tree row, with its row number at both ends")
-    entry(lambda x, y: f'<circle class="start" cx="{x:.1f}" cy="{y:.1f}" r="1.8"/>', "Start of row (tree 1)")
-    entry(stroke("norip"), "Do not rip")
+    entry(stroke("row"), "Ripped line, with its number at both ends" if ripping
+          else "Tree row, with its row number at both ends")
+    entry(lambda x, y: f'<circle class="start" cx="{x:.1f}" cy="{y:.1f}" r="1.8"/>',
+          "Start of line" if ripping else "Start of row (tree 1)")
+    entry(stroke("norip"), "Do not rip: lift the plough here" if ripping else "Do not rip")
     for index, code, words in legend:
         if index is False:
             say(words, x=px + 9.0, chars=34)
@@ -274,8 +282,7 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
         y += 2.0
     room = MARGIN + map_h - PAD - y
     if room < (KEY_MM[0] if several else 0.0):
-        raise PlanError(f"The legend does not fit beside the map on {paper}. Use a larger --paper"
-                        + (" or --portrait." if width > height else "."), 1)
+        return None
     if several:
         w0, s0 = min(w[0] for w in all_windows), min(w[1] for w in all_windows)
         e1, n1 = max(w[2] for w in all_windows), max(w[3] for w in all_windows)
@@ -305,21 +312,19 @@ def main(argv=None):
     try:
         if a.paper.upper() not in PAPER:
             raise PlanError(f'No paper "{a.paper}". Use one of: {", ".join(PAPER)}.', 1)
-        short, long = PAPER[a.paper.upper()]
-        size = (short, long) if a.portrait else (long, short)
-        map_w, map_h = size[0] - 2 * MARGIN - PANEL, size[1] - 2 * MARGIN
-        scale = None
+        given = None        # the N of --scale
         if a.scale is not None:
             try:
-                scale = float(a.scale)
+                given = float(a.scale)
             except ValueError:
-                scale = math.nan
-            if not (math.isfinite(scale) and scale > 0):
+                given = math.nan
+            if not (math.isfinite(given) and given > 0):
                 raise PlanError(f'--scale needs a number above 0, for example 500 for 1:500; got "{a.scale}".', 1)
 
         plan = plan_io.load(a.folder, a.plan, a.draft)
         trees = plan.trees()
-        species = read_species(Path(a.species) if a.species else plan.folder / "result", plan.name, trees)
+        species = (None if plan.use == "subsoiling"     # no trees; files of an earlier tree plan may still lie there
+                   else read_species(Path(a.species) if a.species else plan.folder / "result", plan.name, trees))
         xy = list(zip(trees.x.tolist(), trees.y.tolist()))
         if species is None:
             marks = [(x, y, None, "") for x, y in xy]
@@ -337,20 +342,43 @@ def main(argv=None):
 
         corners = np.array([plan.boundary.bounds, plan.rows.total_bounds], dtype=float)
         bounds = (*np.nanmin(corners[:, :2], axis=0), *np.nanmax(corners[:, 2:], axis=0))
-        if scale is None:
-            scale = float(next(n for n in standard_scales()
-                               if bounds[2] - bounds[0] <= map_w * n / 1000.0
-                               and bounds[3] - bounds[1] <= map_h * n / 1000.0))
-        sheet_count = (max(1.0, (bounds[2] - bounds[0]) * 1000.0 / scale / map_w)
-                       * max(1.0, (bounds[3] - bounds[1]) * 1000.0 / scale / map_h))
-        if sheet_count > MAX_SHEETS:
-            raise PlanError(f"The scale 1:{scale:g} needs more than {MAX_SHEETS} sheets. --scale is the N of 1:N, "
-                            "for example 500 for 1:500.", 1)
-        all_windows = windows(bounds, map_w * scale / 1000.0, map_h * scale / 1000.0, OVERLAP_MM * scale / 1000.0)
-        paper = f"{a.paper.upper()} {'portrait' if a.portrait else 'landscape'}"
+
+        def arrange(name, portrait):
+            """(sheet size, paper as text, N of the scale, windows) of the drawing on one paper."""
+            short, long = PAPER[name]
+            size = (short, long) if portrait else (long, short)
+            map_w, map_h = size[0] - 2 * MARGIN - PANEL, size[1] - 2 * MARGIN
+            n = given
+            if n is None:
+                n = float(next(s for s in standard_scales()
+                               if bounds[2] - bounds[0] <= map_w * s / 1000.0
+                               and bounds[3] - bounds[1] <= map_h * s / 1000.0))
+            sheet_count = (max(1.0, (bounds[2] - bounds[0]) * 1000.0 / n / map_w)
+                           * max(1.0, (bounds[3] - bounds[1]) * 1000.0 / n / map_h))
+            if sheet_count > MAX_SHEETS:
+                raise PlanError(f"The scale 1:{n:g} needs more than {MAX_SHEETS} sheets. --scale is the N of 1:N, "
+                                "for example 500 for 1:500.", 1)
+            found = windows(bounds, map_w * n / 1000.0, map_h * n / 1000.0, OVERLAP_MM * n / 1000.0)
+            return size, f"{name} {'portrait' if portrait else 'landscape'}", n, found
+
+        def fits(name, portrait):
+            try:
+                size, paper, n, found = arrange(name, portrait)
+            except PlanError:       # this paper would need too many sheets
+                return False
+            return draw_sheet(plan, marks, legend, size, paper, n, 1, found) is not None
+
+        size, paper, scale, all_windows = arrange(a.paper.upper(), a.portrait)
         sheets = [draw_sheet(plan, marks, legend, size, paper, scale, i, all_windows)
                   for i in range(1, len(all_windows) + 1)]
-        title = escape(f"{plan.label} – planting drawing 1:{scale:g}")
+        if None in sheets:
+            holds = [f"--paper {name}{' --portrait' if up else ''}"
+                     for name in PAPER for up in (False, True) if fits(name, up)]
+            raise PlanError(f"The legend does not fit beside the map on {paper}. "
+                            + (f"It fits with: {', '.join(holds)}." if holds
+                               else "No paper size holds it: assign fewer species."), 1)
+        kind = "ripping plan" if plan.use == "subsoiling" else "planting drawing"
+        title = escape(f"{plan.label} – {kind} 1:{scale:g}")
         target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-planting.html"
         plan_io.write_files(target.parent, {
             target.name: f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'

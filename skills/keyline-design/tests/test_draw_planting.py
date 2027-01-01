@@ -247,14 +247,34 @@ def test_bad_input_is_exit_1(project, tmp_path):
     assert not (folder / "result" / "long-planting.html").exists()
 
 
-def many_species(project, count):
-    """A 120 m row with 121 trees of `count` species, on 120 m x 60 m of land."""
+def many_species(project, count, *, size=(120, 60), spacing=1.0):
+    """A row across the land (`size` metres, east x north) with trees of `count` species."""
     p = project("a")
-    land(p, 0, 40, 120, 100)
-    folder = finished_plan(p, [line(60)], tree_spacing_m=1.0)
+    width, height = size
+    land(p, 0, 40, width, 40 + height)
+    folder = finished_plan(p, [line(40 + height / 3, 0, width)], tree_spacing_m=spacing)
     codes = [f"S{i:02d}" for i in range(count)]
-    write_species(folder, [codes[i % count] for i in range(121)], {code: f"Species {code}" for code in codes})
+    trees = len(plan_io.load(folder).trees())
+    write_species(folder, [codes[i % count] for i in range(trees)], {code: f"Species {code}" for code in codes})
     return folder
+
+
+def assert_column_inside_frame(sheet):
+    """Nothing that is written in the title and legend column leaves its frame."""
+    frames = list(re.finditer(r'<rect class="frame" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" '
+                              r'height="([\d.]+)"/>', sheet))
+    left, top, width, height = map(float, frames[1].groups())
+    column = sheet[frames[1].end():]
+    points = [(float(x), float(y)) for x, y in re.findall(r' c?x1?="([\d.]+)" c?y1?="([\d.]+)"', column)]
+    points += [(float(x), float(y)) for d in re.findall(r' d="([^"]+)"', column)
+               for x, y in re.findall(r"[ML]([\d.]+) ([\d.]+)", d)]
+    points += [(float(x) + float(w), float(y) + float(h)) for x, y, w, h in
+               re.findall(r'<rect [^>]*x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"', column)]
+    assert points
+    xs, ys = zip(*points)
+    assert left <= min(xs) and max(xs) <= left + width
+    # 1.8 mm: the widest mark reaches that far from its point, and so does the foot of a letter.
+    assert top <= min(ys) and max(ys) <= top + height - 1.8
 
 
 def test_codes_past_the_last_symbol_stand_clear_of_the_row(project):
@@ -276,6 +296,57 @@ def test_key_of_sheets_shrinks_to_stay_inside_the_frame(project):
         boxes = re.findall(r'<rect class="key[^"]*" x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"', sheet)
         assert len(boxes) == len(found)
         assert max(float(y) + float(h) for y, h in boxes) <= 200.0      # the frame of an A4 landscape sheet
+
+
+def test_key_of_4_sheets_and_18_species_stay_inside_the_frame(project):
+    folder = many_species(project, 18, size=(200, 180), spacing=5.0)
+    assert draw(folder, "--paper", "A4", "--scale", 500) == 0
+    found = sheets(page(folder))
+    assert len(found) == 4
+    for sheet in found:
+        assert sheet.count('<rect class="key') == 4 and "S17 – Species S17: 2" in sheet
+        assert_column_inside_frame(sheet)
+
+
+@pytest.mark.parametrize("size, spacing, scale", [((120, 60), 1.0, []), ((200, 180), 5.0, ["--scale", 500])])
+def test_refused_legend_names_the_papers_that_hold_it(project, capsys, size, spacing, scale):
+    folder = many_species(project, 30, size=size, spacing=spacing)
+    assert draw(folder, "--paper", "A4", *scale) == 1
+    error = capsys.readouterr().err
+    assert "legend does not fit beside the map on A4 landscape" in error
+    assert not (folder / "result" / "long-planting.html").exists()
+    offered = re.findall(r"--paper (A\d)( --portrait)?", error)
+    assert ("A4", " --portrait") in offered and ("A4", "") not in offered
+    for paper, upright in offered:
+        assert draw(folder, "--paper", paper, *upright.split(), *scale) == 0, (paper, upright)
+        for sheet in sheets(page(folder)):
+            assert "S29 – Species S29" in sheet
+            assert_column_inside_frame(sheet)
+
+
+def test_legend_that_no_paper_holds_is_refused(project, capsys):
+    folder = many_species(project, 300, spacing=0.4)
+    assert draw(folder) == 1
+    error = capsys.readouterr().err
+    assert "No paper size holds it" in error and "fewer species" in error
+
+
+def test_subsoiling_plan_is_drawn_as_a_ripping_plan(project):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60, 10, 40)], tree_spacing_m=10.0)
+    write_species(folder, ["OAK"] * 4, {"OAK": "Oak"})      # left behind by an earlier tree plan
+    finished_plan(p, [line(60), line(80)], use="subsoiling", do_not_rip=[line(60, 40, 60)])
+    assert draw(folder) == 0
+    html = page(folder)
+    for text in ("– ripping plan 1:", 'aria-label="Ripping plan, sheet 1 of 1', ">Ripping plan</text>",
+                 "Ripped line, with its", ">Start of line</text>", ">Do not rip: lift the plough here</text>"):
+        assert text in html
+    body = html.split("<style>")[0] + html.split("</style>")[1]      # the style sheet names the tree classes
+    for text in ("lanting", "Tree", "tree 1", "Species", "OAK", 'class="tree '):
+        assert text not in body
+    assert html.count('<path class="row" ') == 2 and len(re.findall(r'<text class="no" [^>]*>2</text>', html)) == 2
+    assert_column_inside_frame(sheets(html)[0])
 
 
 def test_legend_that_does_not_fit_is_refused(project, capsys):
