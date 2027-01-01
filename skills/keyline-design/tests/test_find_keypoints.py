@@ -374,6 +374,18 @@ def test_real_break_stays_significant_under_noise():
         assert found and abs(found[0] - 300.0) <= 20.0, (seed, found)
 
 
+def test_roughness_does_not_hide_a_significant_flattening():
+    """Two breaks 50 m apart on a gentle floor: 0.8% to 0.3% at 300 m, then to 0.1% at 350 m. In
+    this noise draw the minimum with the smallest r is at the lower break and its drop is under the
+    floor, while the minima at the upper break pass both tests. All of them lie within L, so only
+    one stays a candidate: it must be a significant one."""
+    def two_breaks(s):
+        return np.where(s < 300, 0.008, np.where(s < 350, 0.003, 0.001))
+
+    found = _significant_a(_long_profile(two_breaks, seed=36))
+    assert found and 280.0 <= found[0] <= 330.0, found
+
+
 def test_noise_floor_off_gives_the_ratio_rule():
     sz = _long_profile(lambda s: np.full_like(s, 0.005), seed=0)
     assert kc.noise_floor(sz, 50.0, 0.0) == 0.0

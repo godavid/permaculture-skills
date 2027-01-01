@@ -359,12 +359,13 @@ def is_significant(sz, s, L, r_max, floor):
 
 
 def a_candidates(sz, s_c, L, r_max=1.0, floor=0.0):
-    """Local minima of r(s) below C, r < 1. A minimum is a candidate only if no candidate with a
-    smaller r lies within L (the two windows of length L overlap, and noise would make several
-    close minima out of one flattening). Order (T-17): the significant ones (`is_significant`:
-    r <= r_max and a drop of at least `floor`) first, downward from the valley head (increasing s),
-    then the rest likewise; r is the secondary key. Every candidate is returned.
-    Returns [(r, s)]."""
+    """Local minima of r(s) below C, r < 1. Of the minima within L of each other only one is a
+    candidate (the two windows of length L overlap, and noise would make several close minima out
+    of one flattening): a significant one (`is_significant`: r <= r_max and a drop of at least
+    `floor`) before any other, so a flattening within the roughness never hides a significant one
+    next to it; among equals the smaller r. Order (T-17): the significant ones first, downward from
+    the valley head (increasing s), then the rest likewise; r is the secondary key. Every candidate
+    is returned. Returns [(r, s)]."""
     r = np.array([window_gradients(sz, s, L)[2] for s in sz["s"]])
     minima = []
     for i in range(1, len(r) - 1):
@@ -372,11 +373,12 @@ def a_candidates(sz, s_c, L, r_max=1.0, floor=0.0):
             continue
         if sz["s"][i] > s_c and r[i] < 1 and r[i] < r[i - 1] and r[i] <= r[i + 1]:
             minima.append((float(r[i]), float(sz["s"][i])))
+    insignificant = {ss: not is_significant(sz, ss, L, r_max, floor) for _, ss in minima}
     output = []
-    for rr, ss in sorted(minima):
+    for rr, ss in sorted(minima, key=lambda x: (insignificant[x[1]], x)):
         if all(abs(ss - s2) >= L for _, s2 in output):
             output.append((rr, ss))
-    return sorted(output, key=lambda x: (not is_significant(sz, x[1], L, r_max, floor), x[1], x[0]))
+    return sorted(output, key=lambda x: (insignificant[x[1]], x[1], x[0]))
 
 
 def cut_through(sz, level):
