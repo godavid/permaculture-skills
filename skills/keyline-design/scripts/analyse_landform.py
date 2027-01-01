@@ -762,18 +762,34 @@ def mask_polygon(mask_arr, tr):
     return MultiPolygon(parts_list)
 
 
-def catchments(flow_net, valleys, tr):
+def rim_inlets(flow_net, heights, labels):
+    """Labels with a possible inward path at the grid rim or a hole in the terrain.
+
+    The router makes every valid cell beside missing data an outlet. A higher rim cell
+    beside a lower interior cell can therefore hide an inflow. Count it only when the
+    next modelled step also stays inside. This is a field check, not a flow estimate.
+    """
+    rim = flow_net["breadth"]
+    high = ndimage.maximum_filter(np.where(rim, heights, -np.inf), size=3, mode="constant", cval=-np.inf)
+    cells = np.flatnonzero((labels >= 0) & ~rim & (high > heights))
+    receiver = flow_net["down"][cells]
+    inside = (receiver >= 0) & ~rim.ravel()[receiver]
+    return np.unique(labels.ravel()[cells[inside]])
+
+
+def catchments(flow_net, valleys, tr, heights):
     """Catchment of the own lowest cell of every primary valley segment.
 
     Every cell belongs to the nearest primary segment end downstream (label spread backwards
-    over the fronts). Output: list[(valley_id, Polygon)] in the order of the valleys.
+    over the fronts). Return the polygons in valley order and the segment ids with possible
+    rim inflow. The latter use every assigned cell, even in a disconnected polygon part.
     """
     from rasterio import features
     down = flow_net["down"]
     H, W = flow_net["acc"].shape
     first = [s for s in valleys if s["primary"]]
     if not first:
-        return []
+        return [], []
     label = np.full(H * W, -1, dtype=np.int32)
     for i, s in enumerate(first):
         label[s["own_end"]] = i
@@ -782,6 +798,7 @@ def catchments(flow_net, valleys, tr):
         sel = front[m]
         label[sel] = label[down[sel]]
     c2 = label.reshape(H, W)
+    at_rim = [first[i]["id"] for i in rim_inlets(flow_net, heights, c2)]
     parts_list = {}
     for g, v in features.shapes(c2, mask=c2 >= 0, transform=tr, connectivity=4):
         parts_list.setdefault(int(v), []).append(shapely.geometry.shape(g))
@@ -791,7 +808,7 @@ def catchments(flow_net, valleys, tr):
             continue
         piece = sorted(parts_list[i], key=lambda p: (-p.area, p.bounds))
         output.append((s["id"], piece[0]))
-    return output
+    return output, at_rim
 
 
 def slope_classes(slope, boundaries, valid, tangent, tr, boundary):
@@ -965,11 +982,11 @@ def main(argv=None):
                    for o in class_list]
     with np.errstate(invalid="ignore"):
         warn_mask = valid_slope & tangent & (slope > float(p["warning_slope_pct"]))
-    warn_m2 = _polygons(mask_polygon(warn_mask, tr).intersection(boundary)).area
+    warn_area = _polygons(mask_polygon(warn_mask, tr).intersection(boundary))
 
     report = {"step": STEP, "grid_row_col": [H, W], "cell_m": cell,
                 "boundary_m2": boundary_m2, "slope_classes": class_mark,
-                "warning_slope_area_m2": warn_m2,
+                "warning_slope_area_m2": warn_area.area,
                 "config": k.config_digest(cfg, CONFIG_KEYS), "decision_valley_threshold_m2": threshold}
     input_files = [str(path_of.work_dem), str(path_of.slope_raster), str(k.value(cfg, "project.boundary"))] + \
         [str(t) for t in k.value(cfg, "project.excluded_layers") or []]
@@ -1047,7 +1064,7 @@ def main(argv=None):
               [s["geom"] for s in ridges], dem.crs)
 
     # (6) Catchments.
-    catchments_list = catchments(flow_net, valleys, tr)
+    catchments_list, at_rim = catchments(flow_net, valleys, tr, zs)
     k.write_gpkg(path_of.landform, "catchments",
               [{"id": f"W{i + 1}", "valley_id": vid, "area_m2": g.area,
                 "inside_boundary_m2": g.intersection(boundary).area} for i, (vid, g) in enumerate(catchments_list)],
@@ -1179,10 +1196,12 @@ def main(argv=None):
         "code": code, "threshold_m2": float(threshold), "valleys": {**stat, **valley_stats},
         "ridges": {"n_items": len(ridges), **ridge_stats,
                      "total_length_m": float(sum(s["length_m"] for s in ridges))},
-        "catchments": {"n_items": len(catchments_list), "area_m2": float(sum(g.area for _, g in catchments_list)),
+        "catchments": {"n_items": len(catchments_list), "possible_inflow_segments": at_rim,
+                       "area_m2": float(sum(g.area for _, g in catchments_list)),
                        "inside_boundary_m2": float(sum(g.intersection(boundary).area for _, g in catchments_list))},
         "excluded_m2": excluded_m2, "excluded_total_m2": float(sum(excluded_m2.values())),
-        "workable_area_m2": workable.area, "covering_deviation": covering_deviation,
+        "workable_area_m2": workable.area, "warning_slope_workable_m2": warn_area.intersection(workable).area,
+        "covering_deviation": covering_deviation,
         "ridge_fit": ridge_ratio,
         "conditions": {"network": not network_errors,
                        "covering": abs(covering_deviation) <= OVERLAP_COVERAGE_TOL},

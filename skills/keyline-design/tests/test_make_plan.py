@@ -338,6 +338,17 @@ def test_trial_problems_name_only_the_failed_steps_and_the_row(tmp_path, bundle_
     assert ("report/05-bundles.json" in m.problems(s)[0]) == bool(bundle_code)
 
 
+def test_landform_warnings_use_the_configured_ground_slope_and_segment_ids():
+    report = {"config": {"landform.warning_slope_pct": {"value": 13.5}},
+              "warning_slope_workable_m2": 0, "catchments": {"possible_inflow_segments": []}}
+    assert m.landform_warnings(report) == []
+    report["warning_slope_workable_m2"] = 1234
+    report["catchments"]["possible_inflow_segments"] = ["V2", "V10"]
+    slope, rim = m.landform_warnings(report)
+    assert "1,234 m²" in slope and "13.5%" in slope
+    assert "V2, V10" in rim
+
+
 def test_whole_run(tmp_path):
     land = terrain(tmp_path)
     out = tmp_path / "out"
@@ -347,6 +358,8 @@ def test_whole_run(tmp_path):
     prepared = json.loads((out / "base/report/01-prepare.json").read_text(encoding="utf-8"))
     assert any("edge of the working grid" in w for w in prepared["warning"])
     assert set(prepared["warning"]) <= set(s["warnings"])
+    landform = json.loads((out / "base/report/02-landform.json").read_text(encoding="utf-8"))
+    assert set(m.landform_warnings(landform)) <= set(s["warnings"])
     assert {a["id"] for a in s["attempts"] if a["kept"]} == {p["id"] for p in s["plans"]}
     gap, = (p for p in s["plans"] if p["family"] == "gap")
     assert gap["ok"] and gap["risk_share"] <= m.TOO_RISKY
@@ -449,15 +462,20 @@ def test_whole_run_with_straight_rows(tmp_path):
     """Every row of every plan is straight, and the result stays valid JSON."""
     terrain(tmp_path)
     out = tmp_path / "out"
-    file = site(tmp_path, expert={"settings": {"bundle.straightness_m": 100000}})
+    file = site(tmp_path, wind_from=0, expert={"settings": {"bundle.straightness_m": 100000}})
     assert m.main([str(file), "--out", str(out), "--workers", "2"]) in (0, 2)
 
     def refuse(name):
         raise AssertionError(f"{name} is not valid JSON")
 
     s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"), parse_constant=refuse)
+    assert "across wind from 0°" in (out / "result" / "map.html").read_text(encoding="utf-8")
     assert s["plans"]
     for p in s["plans"]:
+        if p["ok"]:
+            assert 0 <= p["across_wind_share"] <= 1
+        else:
+            assert "across_wind_share" not in p
         rows = gpd.read_file(out / "plans" / p["id"] / "pattern.gpkg", layer="rows").geometry
         ends = [shapely.Point(g.coords[0]).distance(shapely.Point(g.coords[-1])) for g in rows]
         assert np.allclose(rows.length, ends, atol=0.01)

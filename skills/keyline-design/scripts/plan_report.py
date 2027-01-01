@@ -14,6 +14,7 @@ import geopandas as gpd
 import numpy as np
 from PIL import Image
 import pyogrio
+from pyproj import Geod
 import rasterio
 from rasterio.windows import from_bounds
 import shapely
@@ -149,6 +150,25 @@ def low_marks(lows, x0, y1, size):
         '</tr></thead><tbody>' + "".join(items) + '</tbody></table></div></details>')
 
 
+def across_wind(rows, wind_from):
+    """Share of mapped row length within 30 degrees of perpendicular to the wind."""
+    lines = rows.geometry.explode(index_parts=False)
+    xy, part = shapely.get_coordinates(lines, return_index=True)
+    lengths = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+    # Clipping can leave vertices a floating-point step apart that coincide on WGS84.
+    keep = (part[1:] == part[:-1]) & (lengths > 1e-9)
+    if not keep.any():
+        return None
+    coords = shapely.get_coordinates(lines.to_crs(4326))
+    a, b, distance = Geod(ellps="WGS84").inv(*coords[:-1][keep].T, *coords[1:][keep].T,
+                                            return_back_azimuth=False)
+    if not (np.isfinite(distance) & (distance > 0)).all():
+        return None
+    # Both azimuths point forwards. Their mean is an axis modulo 180, even across north.
+    angle = np.abs(((a + b) / 2 - wind_from) % 180 - 90)
+    return float(np.average(angle <= 30 + 1e-8, weights=lengths[keep]))
+
+
 def write(project, summary, drawings):
     folder = project.folder / "result"
     folder.mkdir()
@@ -181,6 +201,8 @@ def write(project, summary, drawings):
                 surface = k.Surface.open_raster(project.folder / "raster/work-dem.tif")
             package = folder / f"{p['family']}-plan.gpkg"
             rows = project.layer(package, "rows").sort_values("id")
+            if summary["answers"].get("wind_from") is not None:
+                p["across_wind_share"] = across_wind(rows, summary["answers"]["wind_from"])
             step = max(2., float(k.value(project.config, "metrics.sampling_step_m")))
             lows = row_lows(rows, surface, step_m=step, **summary["low_check"])
             p["low_points"] = len(lows)
@@ -291,7 +313,7 @@ def bullets(texts):
     return "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in texts) + "</ul>"
 
 
-def compare(plans, subsoiling, limit, limits_changed):
+def compare(plans, subsoiling, limit, limits_changed, wind=None):
     passed = "passed, with limits changed by the expert" if limits_changed else "passed"
     fields = [("Row checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
               ("Stake-out points", lambda p: f"{p['stake_count']:,} checked"
@@ -323,6 +345,13 @@ def compare(plans, subsoiling, limit, limits_changed):
                lambda p: f"{p['to_valley_m'] / p['measured_m']:.0%} of the length")]
     if subsoiling:
         fields = [f for f in fields if f[0] != "Trees"]
+    wind_note = ""
+    if wind is not None:
+        wind_note = ("<p>Wind direction is clockwise from true north. This measures row alignment only. "
+                     "It does not predict how much ground is sheltered.</p>")
+        fields.append((f"Row length across wind from {wind:g}° (±30° from perpendicular)",
+                       lambda p: f"{p['across_wind_share']:.1%}" if p.get("across_wind_share") is not None
+                       else "not measured"))
     head = "".join(f"<th scope='col'>{escape(p['title'])}</th>" for p in plans)
     body = "".join(f"<tr><th scope='row'>{n}</th>" + "".join(f"<td>{escape(f(p))}</td>" for p in plans) + "</tr>"
                    for n, f in fields)
@@ -330,6 +359,7 @@ def compare(plans, subsoiling, limit, limits_changed):
                     for p in plans)
     return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
             f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>"
+            f"{wind_note}"
             "<p>Spacing includes neighbouring groups. The percentages within target and unmeasured refer to "
             "total row length. A place is within target "
             "when at least one side is measured and every measured side fits. We look for facing rows within twice "
@@ -387,7 +417,8 @@ def page(s, svg, width, height, charts, lists):
     care = bullets([
         "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
         "Walk the keypoints after heavy rain. Check where water slows down and whether the soil is deeper and wetter.",
-        "Locate existing drains, buried pipes and cables. Check permits before you rip or dig.",
+        "Does the field have drains? Trace them to their outlets. Locate buried pipes and cables. "
+        "Check permits before you rip or dig.",
         "The method is experimental. Try one group of rows first and watch where the water goes."])
     data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
                      f"Licence: {terrain['licence']}.", terrain.get("attribution") or ""])
@@ -408,7 +439,7 @@ def page(s, svg, width, height, charts, lists):
 <ul class="legend">{legend}</ul>
 <p class="meta">North is up. {s['area_ha']:.1f} ha.</p>
 {about}
-{compare(plans, subsoiling, s['slope_limit_pct'], s['limits_changed']) if plans else ''}
+{compare(plans, subsoiling, s['slope_limit_pct'], s['limits_changed'], s['answers'].get('wind_from')) if plans else ''}
 {warned}
 {charts}
 <h2>Why it looks like this</h2>

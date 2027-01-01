@@ -55,6 +55,8 @@ def test_a_strong_valley_and_ridge(project):
     # The layers and rasters were made.
     catchments_list = layer_name(p, "catchments")
     assert len(catchments_list) >= 1 and set(catchments_list["valley_id"]) <= set(layer_name(p, "valley_lines")["id"])
+    rim = report(p)["catchments"]["possible_inflow_segments"]
+    assert len(rim) == len(set(rim)) and set(rim) <= set(catchments_list["valley_id"])
     distance = k.Surface.open_raster(p.path_of.valley_distance_raster)
     assert distance.z_xy(*k.level_coords(0.0, 300.0)) == pytest.approx(0.0, abs=1.0)
     assert distance.z_xy(*k.level_coords(50.0, 300.0)) == pytest.approx(50.0, abs=3.0)
@@ -66,6 +68,8 @@ def test_b_plane_slope(project):
     p = project("b", s=0.09, decisions={"valley_threshold_m2": 3000.0})
     assert run_it(p, "analyse_landform") == 0
     assert len(layer_name(p, "valley_lines")) == 0
+    assert report(p)["catchments"]["possible_inflow_segments"] == []
+    assert report(p)["warning_slope_workable_m2"] == 0
     classes = layer_name(p, "slope_classes")
     row_line = classes[classes["class_id"] == "5–10%"]
     assert len(row_line) == 1
@@ -75,6 +79,32 @@ def test_b_plane_slope(project):
     assert float(workable["area_m2"].iloc[0]) == pytest.approx(p.boundary.area, rel=1e-3)
     # No valley: the valley distance is NaN.
     assert np.isnan(k.Surface.open_raster(p.path_of.valley_distance_raster).z).all()
+
+
+def test_slope_warning_counts_only_land_left_after_exclusions(project):
+    p = project("b", s=0.22, config={"landform.border_m": 20.}, decisions={"valley_threshold_m2": 3000.0})
+    assert run_it(p, "analyse_landform") == 0
+    j = report(p)
+    assert j["warning_slope_area_m2"] == pytest.approx(p.boundary.area, rel=1e-3)
+    assert j["warning_slope_workable_m2"] == pytest.approx(p.boundary.buffer(-20.).area, rel=1e-3)
+
+
+def test_rim_inlets_require_higher_ground_and_an_interior_receiver():
+    z = np.zeros((9, 10))
+    z[4, 6] = np.nan
+    z[0, 2] = z[3, 5] = 5
+    flow = d.drainage_net(z, 1)
+    labels = np.full(z.shape, -1, dtype=int)
+    # An outer edge and the diagonal edge of a hole. Each drains to an interior cell.
+    labels[1, 2], labels[3, 4] = 3, 7
+    flow["down"][12], flow["down"][34] = 22, 33
+    labels[7, 2] = 4  # flat edge
+    flow["down"][72] = 62
+    labels[1, 1] = 8  # drains directly back to the outlet
+    flow["down"][11] = 1
+    assert d.rim_inlets(flow, z, labels).tolist() == [3, 7]
+    z[3, 5] = 0
+    assert d.rim_inlets(flow, z, labels).tolist() == [3]
 
 
 def test_b_steep_is_excluded(project):
