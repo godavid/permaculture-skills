@@ -55,3 +55,22 @@ fix what you want to change and run into a new folder. To move rows, change the 
 `bundle.*` settings. If the rows wave too much for the machine, set `bundle.straightness_m`: waves of this many metres
 are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. They then fall more
 steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
+
+### Read the gaps in a finished plan
+
+`row_spacing_m` is the target inside a group of parallel rows. At the edge of a group, rows from different contours can
+come closer. The automatic minimum there is the larger of half the target and machine width plus 0.5 m, capped at
+the target minus the spacing tolerance. The gap must still fit the machine. To require at least 24.5 m between
+groups at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
+Check the result again. Fewer rows may fit.
+
+The comparison and each plan's `layout` in `result/plan.json` measure all retained rows together. A sample counts
+as within target if at least one side faces another row and every measured side is within tolerance. A narrow side
+takes precedence over a wide one. Gaps above the target that cross over 0.5 m of excluded ground are ignored.
+Shares use all row length, including
+places with no measured side. The separate minimum distance includes row tips and excluded ground. It is empty if
+there is no pair within twice the target.
+
+`used_points` lists the chosen keypoints or guide points whose groups kept at least one row. `from_guides_m` sums
+the rows of those groups, including offsets. A line on the map through a point is a guide. A group can lose every
+row during fitting, in which case the point is in `unused_points`.

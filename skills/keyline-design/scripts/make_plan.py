@@ -36,6 +36,7 @@ from scipy.ndimage import map_coordinates
 import shapely
 from shapely.ops import substring
 
+import common as k
 import fetch_terrain
 import plan_report
 
@@ -436,11 +437,20 @@ STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smoo
           "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
 
 
+def bundle_gap(width, spacing, tolerance):
+    """Clamp the preferred gap to the drawing limits for this spacing."""
+    if (isinstance(tolerance, bool) or not isinstance(tolerance, (float, int))
+            or not math.isfinite(tolerance) or tolerance < 0):
+        raise SiteError("metrics.row_spacing_tol_m must be a finite, non-negative number.")
+    preferred = max(width + 0.5, spacing / 2)
+    # The drawer rejects impossible spacings per plan. The wider plan may still fit.
+    return max(width, min(preferred, spacing - tolerance))
+
+
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
-    changes = {**rule, **STYLES[style][0],
-               # Rows of different bundles may close up to half a row spacing, never below the machine's width.
-               "bundle__wedge_min_spacing_m": max(a["width"] + 0.5, spacing / 2)}
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    changes = {**rule, **STYLES[style][0], "bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance)}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -550,6 +560,34 @@ def water_check(project, folder):
             file, layer="do_not_rip_area", driver="GPKG")
     return dict(measured_m=float(length.sum()), steep_m=float(length[pieces.steep].sum()),
                 to_valley_m=float(length[pieces.to_valley].sum()), risk_share=float(length[pieces.risky].sum() / length.sum()))
+
+
+def layout_checks(project, plan):
+    """Measure the retained rows together, including gaps across bundle boundaries."""
+    pattern = f"plans/{plan['id']}/pattern.gpkg"
+    rows = project.layer(pattern, "rows")
+    guides = project.layer(pattern, "guideline_lines")
+    excluded = project.layer("base/landform.gpkg", "excluded_areas")
+    spacing = plan["spacing_m"]
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    lines = list(rows.geometry)
+    distances = k.minimal_dists(lines, 2 * spacing)
+    gaps = k.row_spacing_points(lines, spacing, obstacle=excluded.geometry.union_all() if len(excluded) else None)
+    checks = [k.row_spacing_row(d, spacing, tolerance) for d in gaps]
+    lengths = rows.geometry.length
+
+    def share(key):
+        return float(np.average([c[key] for c in checks], weights=lengths))
+
+    selected = [p for name in ("keypoints", "guide_points")
+                for p in project.config["decisions"].get(name, {}).get("value", [])]
+    sources = rows.block_id.map(guides.set_index("id").source)
+    used = [p for p in selected if (sources == f"keyline {p}").any()]
+    return dict(tolerance_m=tolerance, closest_m=min((float(d) for d in distances if math.isfinite(d)), default=None),
+                on_target_share=share("good_ratio"), unmeasured_share=share("unmeasured_ratio"),
+                too_close_share=share("tight_ratio"), too_wide_share=share("wide_ratio"),
+                from_guides_m=float(lengths[sources.isin([f"keyline {p}" for p in used])].sum()),
+                used_points=used, unused_points=[p for p in selected if p not in used])
 
 
 def draw_all(project, a, workers):
@@ -669,12 +707,14 @@ def make(site_file, out, workers, terrain_source="auto"):
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
                            knowledge_base="references", decision_log_dir=".").items():
         project.set(f"project.{key}", value)
+    settings = expert.get("settings", {})
+    tolerance = settings.get("metrics.row_spacing_tol_m", project.config["metrics"]["row_spacing_tol_m"]["value"])
     for key, value in {"pattern.row_spacing_m": a["spacing"], "equipment.max_width_m": a["width"],
                        "equipment.min_turning_radius_m": a["radius"],
                        "bundle.separate_tree_row_and_rip": True, "bundle.water_rule_flag_only": True,
                        "bundle.no_headland_beside_foreign_row": True,
                        "bundle.foreign_spacing_in_bundle_build": True,
-                       "bundle.wedge_min_spacing_m": max(a["width"] + 0.5, a["spacing"] / 2)}.items():
+                       "bundle.wedge_min_spacing_m": bundle_gap(a["width"], a["spacing"], tolerance)}.items():
         project.set(key, value)
     if sketch:
         grid = 10.0
@@ -685,7 +725,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "keypoint.gradient_window_m": 150.0, "keypoint.profile_step_m": grid,
                            "keypoint.contour_intervals_m": [2.0, 5.0, 10.0]}.items():
             project.set(key, value)
-    for key, value in (expert.get("settings") or {}).items():
+    for key, value in settings.items():
         section, _, name = key.partition(".")
         old = project.config.get(section, {}).get(name, {}).get("value")
         project.set(key, value)
@@ -731,6 +771,7 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
+            plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:
