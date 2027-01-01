@@ -43,13 +43,14 @@ def test_redraw_and_control(project):
     original = fingerprint(p)
     target = Path("variant")
     code = run_it(p, "draw_variant", "--target", target, "--tree-spacing", 4, "--pass-spacing", 6,
-                 "--row-spacing", 24, "--curve-base", 2, "--curve-margin", 2, "--smoothing", 5,
+                 "--row-spacing", 24, "--curve-base", 2, "--curve-margin", 2, "--smoothing", 5, "--straightness", 50,
                  "--skew", 0)
     assert code in (0, 2) and fingerprint(p) == original
     j = json.loads((target / "summary.json").read_text())
     rows = k.read_gpkg(target / "pattern.gpkg", "rows")
     assert j["geometry_ok"] == (code == 0)
     assert j["adjustment"]["guidelines.skew_pct"] == 0
+    assert j["adjustment"]["bundle.straightness_m"] == 50
     assert j["row_count"] == len(rows) > 1
     assert j["tree_count"] == sum(math.floor(h / 4) + 1 for h in rows.length)
     assert j["row_length_m"] == pytest.approx(rows.length.sum(), abs=1e-4)
@@ -222,7 +223,10 @@ def test_does_not_overwrite_and_rejects_bad_input(project):
                                ("trial", 4, ["--rim-offset-shift"]),
                                ("trial", 4, ["--metrics-only", "--pass-spacing", 5, "--gap", 10]),
                                ("trial", 4, ["--gap", 10]),
-                               ("trial", 4, ["--curve-margin", -1])]:
+                               ("trial", 4, ["--curve-margin", -1]),
+                               ("trial", 4, ["--straightness", "-1"]),
+                               ("trial", 4, ["--straightness", "inf"]),
+                               ("trial", 4, ["--metrics-only", "--straightness", 100])]:
         assert run_it(p, "draw_variant", "--target", target, "--tree-spacing", tree_spacing, *option_item) == 1
     assert not Path("trial").exists()
 

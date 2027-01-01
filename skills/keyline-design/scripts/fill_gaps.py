@@ -15,8 +15,9 @@ TARGET_M = 20.0
 
 
 def _candidates(dem, cell_area, p, log):
-    """Smooth on the DEM around the patch, trim at the patch edge. No straight extension."""
-    p.extension = 0.
+    """Smooth on the DEM around the patch, trim at the patch edge. No straight extension, and no
+    straightening: a fill pass has no neighbour to run parallel to, so it follows the contour."""
+    p.extension = p.straightness = 0.
     for patch in kt.polygon_parts(cell_area):
         if patch.length < p.min_row:
             continue

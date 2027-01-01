@@ -411,7 +411,9 @@ def choose_directions(project, expert):
     project.decide("guideline_directions", proposed,
                    "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
                    "another level line adds the most row length. Every row is then measured, so the direction of the "
-                   "water is checked, not assumed.")
+                   "water is checked, not assumed."
+                   + (" The lines are straightened (bundle.straightness_m), so they leave the level line in places and "
+                      "fall more steeply there." if project.config["bundle"]["straightness_m"]["value"] else ""))
 
 
 # --- the plans ------------------------------------------------------------------------------
@@ -461,15 +463,19 @@ def draw(project, a, family, rule, style):
     with project.gdal:
         rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
         water = water_check(project, f"plans/{name}")
-    curves = min((c["min_radius_m"] for c in s["curve"]), default=math.inf)
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"],
                 spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
-                median_m=float(rows.length.median()), min_radius_m=curves,
+                median_m=float(rows.length.median()), min_radius_m=min_radius(s["curve"]),
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
                 turning=s["coverage_share"]["headland_ratio"],
                 **water,
                 passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s))
+
+
+def min_radius(curve):
+    """The smallest curve radius of a plan. Straight rows have none: null in the summary."""
+    return min((c["min_radius_m"] for c in curve if c["min_radius_m"] is not None), default=math.inf)
 
 
 def problems(s):

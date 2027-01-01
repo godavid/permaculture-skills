@@ -168,6 +168,11 @@ trimmed_m = { value = 15.0, basis = "Experiment", rule = "M-E4, M-21" }
 post_metrics_rounds = { value = 3, basis = "Experiment", rule = "M-E4" }
 # Smoothing of the guideline along its length (Gaussian standard deviation, m).
 smoothing_sigma_m = { value = 5.0, basis = "Experiment", rule = "H-23, T-9" }
+# Straightening of the guideline, m: waves of this length are halved, waves of half this length
+# and shorter nearly vanish, much longer ones stay. The rows remain parallel, and a line through a
+# keypoint stays on it unless the curve limit moves it. 0 = off, the rows follow the contour; above 10 000 = straight rows.
+# Straighter rows leave the contour, so they fall more steeply: compare the measured plans.
+straightness_m = { value = 0.0, basis = "Experiment", rule = "F-40, H-14" }
 # Straight extension at both ends of the guideline, so offset rows reach the area edge, m.
 extension_m = { value = 300.0, basis = "Experiment", rule = "M-17" }
 # Curve limit: the three-point radius over ± curve_base_m must be at least the machine's

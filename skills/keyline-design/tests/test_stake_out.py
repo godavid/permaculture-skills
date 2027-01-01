@@ -354,6 +354,24 @@ def test_bundle_row_z_plan_is_the_guideline_level(project):
     assert set(a["verification"]) == {"with a level: z_plan ± 0.05 m"}
 
 
+def test_straightened_bundle_row_gets_the_ground_height(project):
+    """A straightened guideline (`bundle.straightness_m` > 0) is no contour: the planned height of a
+    stake is the ground, and it is set out by coordinates."""
+    p = b_project(project)
+    write_config(p, {"guidelines.skew_pct": 1.0, "bundle.straightness_m": 100000.0})
+    write_guidelines(p, [CONTOUR_LINE], type_name="below_ridge")
+    write_valley_distance(p, lambda x, y: np.abs(x))
+    write_blocks(p, [box(-200, 180, 200, 240)], mode="bundle")
+    write_rows(p, [LineString([(-180, 195), (180, 215)])], mode="bundle", k=[0])
+    write_guide_line(p, 95.0)
+    assert run_it(p, "stake_out") == 0
+    df = stakes(p)
+    a = df[df["line_id"] == "A-k-0"]
+    assert len(a) > 2 and np.ptp(a["z_dem_m"]) > 0.1
+    assert np.allclose(a["z_plan_m"], a["z_dem_m"])
+    assert a["verification"].str.startswith("by coordinates").all()
+
+
 def test_bundle_row_without_guideline_code_1(project):
     p = b_project(project)
     write_blocks(p, [box(-200, 180, 200, 240)], mode="bundle")

@@ -162,7 +162,11 @@ def write(project, summary):
     bar = nice(width / 4)
     svg.append(f'<path class="bar" d="M{2 * r:.1f} {height - 2 * r:.1f}h{bar}"/>'
                f'<text x="{2 * r:.1f}" y="{height - 3.5 * r:.1f}" font-size="{2.6 * r:.1f}">{bar:g} m</text>')
-    (folder / "plan.json").write_text(json.dumps(summary, indent=2, default=float) + "\n", encoding="utf-8")
+    # JSON has no infinity: the radius of straight rows is null.
+    plans = [{**p, "min_radius_m": p["min_radius_m"] if math.isfinite(p["min_radius_m"]) else None}
+             for p in summary["plans"]]
+    (folder / "plan.json").write_text(json.dumps({**summary, "plans": plans}, indent=2, default=float) + "\n",
+                                      encoding="utf-8")
     (folder / "map.html").write_text(page(summary, "".join(svg), width, height), encoding="utf-8")
 
 
@@ -228,7 +232,7 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Row spacing", lambda p: f"{p['spacing_m']:g} m"),
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
-               lambda p: f"{p['min_radius_m']:.1f} m radius" if math.isfinite(p["min_radius_m"]) else "straight"),
+               lambda p: f"{p['min_radius_m']:.1f} m radius" if p["min_radius_m"] < 1e4 else "straight"),
               (f"Too steep to rip (over {limit:g}%)",
                lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
               ("Leads water to a valley (falls more than 0.3%)",

@@ -32,6 +32,15 @@ def pattern():
     return rows, passes, workable, forbidden, dem, cfg, 5.
 
 
+def test_fill_passes_follow_the_contour_when_rows_are_straightened(pattern):
+    """`bundle.straightness_m` straightens rows only: the fill passes stay the same."""
+    original, _ = h.fill_gaps(*pattern)
+    pattern[5]["bundle"]["straightness_m"]["value"] = 400.
+    straightened, _ = h.fill_gaps(*pattern)
+    assert len(original) > len(pattern[1])
+    assert list(straightened.geometry.to_wkb()) == list(original.geometry.to_wkb())
+
+
 def test_within_20_m_behind_the_buffer_chord_too():
     from affine import Affine
     dem = k.Surface(np.zeros((1, 2)), Affine(1, 0, -.5, 0, -1, .5), "EPSG:23700")

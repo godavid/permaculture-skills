@@ -35,7 +35,8 @@ Algorithm:
      z_m; on a skewed one z_m + skew · (valley distance at the anchor − valley distance at the
      stake); on a curved k = 0 row the median of the DEM along the row (a contour); on a k = 0
      bundle row (the guideline of the bundle) the level_m of the guideline, when skewed
-     level_m − skew · valley distance; on a baseline z_dem_m.
+     level_m − skew · valley distance, and when straightened (`bundle.straightness_m` > 0)
+     z_dem_m, because it is then no contour; on a baseline z_dem_m.
      Every cell with non-zero weight in the samples behind a stake's z_dem_m and behind the
      median of a curved row needs full smoothing coverage (3–4).
      If an elevation or the coverage is missing, the run stops before writing. For an older plan
@@ -88,15 +89,17 @@ MERGE_DIST_M = 0.5          # a crossing closer than this is merged into the reg
 SAME_LINE_TOL_M = 0.5  # within this a curved k = 0 row lies on the guideline
 DEM_SAMPLE_M = 1.0           # sampling step for the level of a curved k = 0 row
 LEVELER = "with a level: z_plan ± 0.05 m"
+COORDINATES = "by coordinates: straightened guideline, not a contour; z_plan is the ground"
 RIP_TOL_M = 0.05         # within this a stake is on the rip (`on_rip`)
 STAKE_HEADER = ["line_id", "seq_no", "x", "y", "z_plan_m"]
 METRICS_BASE = {"line_id", "seq_no", "z_measured"}
 CONFIG_KEYS = ["stakeout.*", "guidelines.skew_pct", "bundle.separate_tree_row_and_rip",
-                  "bundle.water_rule_flag_only"]
+                  "bundle.water_rule_flag_only", "bundle.straightness_m"]
 DECISION_KEYS = ["keyline_length", "guideline_directions"]
 CLOSING_NOTES = [
     "Stake out the keyline and every guideline with a level or a laser level "
-    "(S-23, S-25); the line found in the field is the final one (S-20).",
+    "(S-23, S-25); the line found in the field is the final one (S-20). A straightened bundle "
+    "guideline (bundle.straightness_m > 0) is not a contour: set it out by coordinates.",
     "Only a site visit can judge the soil at a dam site and where water really runs (S-27).",
     "Row gradients and directions are calculated from the DEM; after the first rains, check the "
     "places where water collects.",
@@ -426,7 +429,10 @@ def k0_rows(cfg, dem, pattern, coverage, guide):
                     k.exit_with(k.CODE_BAD_INPUT, f"Error: bundle {block_id} of row {row_id} "
                                                  f"has no guideline in the {path_of(cfg).pattern}|"
                                                  "guideline_lines layer.")
-                v.update(kind="bundle", z_m=guide_level[block_id], skew=bundle_skew)
+                # Straightened (`bundle.straightness_m` > 0) it is no contour: the stake gets the
+                # height of the ground.
+                v.update(kind="bundle", z_m=guide_level[block_id], skew=bundle_skew,
+                         straight=float(k.value(cfg, "bundle.straightness_m")) > 0)
                 lines.append(v)
                 continue
             m = k.sampling_step(dem, g, DEM_SAMPLE_M)
@@ -872,6 +878,8 @@ def line_stakes_of(v, stake_spacing, dem, valley_dist, valleys, ridges):
             v["segments"], verification = segment_directions(s, xy, v["kinks"])
         else:
             verification = [direction_text(v["direction_deg"])] * len(s)
+    elif v.get("straight"):
+        z_plan, verification = z_dem, [COORDINATES] * len(s)
     elif v["skew"] > 0:
         level = v["z_m"] + anchor_member(v, dem, valley_dist)
         separation = np.atleast_1d(valley_dist.z_xy(xy[:, 0], xy[:, 1]))

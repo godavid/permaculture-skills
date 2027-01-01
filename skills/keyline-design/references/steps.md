@@ -138,6 +138,11 @@ A bundle is one guideline (the first ones through your keypoints and guide point
   `guideline_lines`), `K/blocks.gpkg` (`blocks`), `K/report/05-bundles.json`.
 - Code 2: a row still fails after trimming. Code 3: a value or the step 03 choice is missing.
 - Switches in `[bundle]`, all off by default:
+  - `straightness_m`: how straight the rows are. Guideline waves of this length are halved, waves of half this length and
+    shorter nearly vanish, much longer ones stay, and the rows remain parallel. A value above 10 000
+    gives straight rows. Straighter rows are easier to drive but leave the contour, so they usually fall more
+    steeply; try 50 first and compare the measured plans. A configuration file from before this key needs `straightness_m = { value = 0.0 }`, and its plan
+    must be drawn again before step 09.
   - `wedge_min_spacing_m`: infill rows in the wedges; between machine width and row spacing minus tolerance.
   - `separate_tree_row_and_rip`: water rules cut only the subsoiled strip; adds layers `rips`, `no_rip`,
     `row_ends`.
@@ -173,6 +178,8 @@ Options: `--guidelines` (start lines only, step 04), `--field <csv>`.
 - Field check: copy the issued CSV first. Return the measured stakes as `line_id,seq_no,z_measured,x,y`, with
   `x,y` as issued. The median offset from the DEM is removed; larger deviations than
   `stakeout.dem_deviation_flag_m` are flagged.
+- With `bundle.straightness_m` above 0 the `k = 0` rows are not contours: set them out by coordinates, not with a
+  level. Their `z_plan_m` is the ground height. The keylines and guidelines of step 04 stay contours.
 - Code 2: stake spacing, coverage, elevation or field deviation fails. Code 1: unknown stake, or
   `--guidelines` after a full stakeout. Once you have measured, pass the sheet on every later run.
 - Mistakes: comparing field and DEM heights without the common offset; reading `direction_deg` as a compass
@@ -195,6 +202,7 @@ bash <skill>/scripts/run.sh draw_variant --config keyline.toml --target trials/a
 | `--metrics-only` | Remeasure the existing rows; no row geometry change |
 | `--row-spacing`, `--skew` | Trial row spacing; fall given to the start line, % (redoes step 04) |
 | `--smoothing`, `--curve-base`, `--curve-margin` | Guideline smoothing and curve limit |
+| `--straightness` | Halve guideline waves of this length (m) and smooth away shorter ones; `0` off, above 10 000 straight rows |
 | `--local` | Trim the machine edge and smooth tight curves in place |
 | `--rim-offset-shift`, `--new-turn-area` | With `--local`; the second also needs `no_headland_beside_foreign_row` |
 | `--pass-spacing` | Plough passes between rows of a bundle; below row spacing; needed by the pass options below |

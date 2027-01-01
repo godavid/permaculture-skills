@@ -177,7 +177,10 @@ def variant(a):
         raise ValueError("The tree spacing must be at least 0.001 m, with at most four decimals in metres.")
     if a.curve_margin is not None and (not math.isfinite(a.curve_margin) or a.curve_margin < 0):
         raise ValueError("The curve margin must be a non-negative, finite number.")
+    if a.straightness is not None and (not math.isfinite(a.straightness) or a.straightness < 0):
+        raise ValueError("The straightness must be 0 (off) or a positive, finite length in metres.")
     parameters = {"pattern.row_spacing_m": a.row_spacing, "bundle.smoothing_sigma_m": a.smoothing,
+                   "bundle.straightness_m": a.straightness,
                    "bundle.curve_base_m": a.curve_base, "bundle.curve_margin_m": a.curve_margin}
     if a.skew is not None:
         maximum = float(k.value(cfg, "guidelines.skew_margin_max_pct"))
@@ -411,6 +414,9 @@ def main(argv=None):
                     help="width of the valley and ridge strip when ranking bundles, in metres (default 10)")
     ap.add_argument("--skew", type=float, help="skew of the start line in percent")
     ap.add_argument("--smoothing", type=float, help="standard deviation of guideline smoothing in metres")
+    ap.add_argument("--straightness", type=float,
+                    help="halve guideline waves of this length in metres and smooth away shorter ones; "
+                         "0 = off, above 10 000 = straight rows")
     ap.add_argument("--curve-base", type=float, help="measuring distance of the three-point curve limit in metres")
     ap.add_argument("--curve-margin", type=float, help="margin added to the machine radius in metres")
     try:

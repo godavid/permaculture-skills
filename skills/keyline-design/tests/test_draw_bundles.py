@@ -12,9 +12,10 @@ import json
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 import common as k
+import draw_bundles
 from conftest import (write_blocks, write_headlands, run_it, write_workable_area, write_ridge_lines,
                       write_guidelines, write_excluded, write_keypoints, write_rows, write_valley_distance, write_valley_lines)
 
@@ -742,3 +743,109 @@ def test_plough_everywhere_off_no_flags(tree_row_rip):
     assert "water_flag" not in t["tree_row_rip"]
     assert "water_flag" not in report(p, "07-measure")["plan"]["tree_row_rip"]
     assert "water_flags" not in k.gpkg_layers(p.path_of.metrics)
+
+
+# --- Straightening of the guideline (`bundle.straightness_m`) -----------------------------------
+
+def wavy_line(length, amplitude=5.0):
+    """A 1200 m line with 1 m steps, coordinates of projected size and one sine wave."""
+    t = np.arange(1201.0)
+    return np.column_stack([600000 + t, 200000 + amplitude * np.sin(2 * np.pi * t / length)])
+
+
+@pytest.mark.parametrize("length, low, high", [(50, 0.0, 0.1), (200, 0.45, 0.55), (800, 0.95, 1.05)])
+def test_straighten_removes_short_waves_only(length, low, high):
+    """At a setting of 200 m a 50 m wave vanishes, a 200 m wave is halved and an 800 m wave stays
+    (measured away from both ends)."""
+    p = draw_bundles.straighten(wavy_line(length), False, 200.0)
+    assert low <= np.abs(p[300:-300, 1] - 200000).max() / 5.0 <= high
+
+
+@pytest.mark.parametrize("wave", [100.0, 800.0, np.inf])
+def test_straighten_stays_on_the_keypoint(wave):
+    """The line passes through the keypoint at every setting; at inf it is exactly straight."""
+    point = (600413.0, 200004.0)
+    p = draw_bundles.straighten(wavy_line(150), False, wave, point)
+    assert LineString(p).distance(Point(point)) < 0.01
+    if np.isinf(wave):
+        assert LineString(p[[0, -1]]).hausdorff_distance(LineString(p)) < 1e-3
+
+
+def test_straighten_closed_ring():
+    """A ring stays closed at a finite setting (no kink where it closes) and never shrinks to a
+    point; at inf it becomes its long axis, shifted onto the keypoint."""
+    t = np.linspace(0, 2 * np.pi, 600, endpoint=False)
+    p = np.column_stack([600000 + 150 * np.cos(t), 200000 + 60 * np.sin(t)])
+    q = draw_bundles.straighten(p, True, 100.0)
+    assert np.hypot(*(np.roll(q, -1, 0) - q).T).max() < 2.0 and np.abs(q - p).max() < 2.0
+    assert np.ptp(draw_bundles.straighten(p, True, 5000.0)[:, 0]) > 250
+    e = draw_bundles.straighten(p, True, np.inf)
+    assert np.allclose(e[:, 1], 200000, atol=1e-3) and np.ptp(e[:, 0]) == pytest.approx(300, abs=1)
+    e = draw_bundles.straighten(p, True, np.inf, (600000.0, 200060.0))
+    assert np.allclose(e[:, 1], 200060, atol=1e-3)
+
+
+def test_straighten_open_line_that_curves_back():
+    """A hill contour cut open by the terrain edge gets the same long axis as the closed ring."""
+    t = np.linspace(0.02, 2 * np.pi - 0.02, 600)
+    for turn in (t, t + np.pi / 2):
+        p = np.column_stack([600000 + 150 * np.cos(turn), 200000 + 80 * np.sin(turn)])
+        q = draw_bundles.straighten(p, False, np.inf)
+        assert np.ptp(q[:, 0]) > 290 and np.ptp(q[:, 1]) < 15
+    line = wavy_line(150)
+    assert draw_bundles.straighten(line, False, np.inf)[-1, 0] > 601000
+    assert draw_bundles.straighten(line[::-1], False, np.inf)[-1, 0] < 600100
+
+
+def test_workable_stretch():
+    """The stretch covers the land, reaches a keypoint outside it, and widens a short touch."""
+    v, area = LineString([(0, 0), (1000, 0)]), box(300, -10, 600, 10)
+    assert draw_bundles.workable_stretch(v, area).bounds[::2] == pytest.approx((300, 600))
+    assert draw_bundles.workable_stretch(v, area, (150, 0)).bounds[::2] == pytest.approx((150, 600))
+    corner = box(490, 0, 510, 2000)    # touched over 20 m, √area = 200 m
+    assert draw_bundles.workable_stretch(v, corner).bounds[::2] == pytest.approx((400, 600))
+
+
+@pytest.mark.parametrize("straightness", [0.0, 100.0, 20000.0])
+def test_straightening_a_straight_contour_changes_nothing(project, straightness):
+    """On land that widens downhill the rows of a straight contour still reach both edges."""
+    P = draw_bundles.parameters(project("b", config={"bundle.straightness_m": straightness}).cfg)
+    land = Polygon([(-50, 0), (50, 0), (1000, -1000), (-1000, -1000)])
+    guide = draw_bundles.smooth_guide(LineString([(-1200, -100), (1200, -100)]), P, land, (0, -100))
+    row, = draw_bundles.shifted(guide, -800.0, P)
+    assert row.intersection(land).length == pytest.approx(
+        LineString([(-3000, -900), (3000, -900)]).intersection(land).length, abs=0.1)
+
+
+def test_straight_parallel_rows(project):
+    """Above 10 000 m every row is straight, the smallest spacing holds, the keyline guideline passes
+    through the keypoint. The water rules only flag here: otherwise the steep straight keyline would
+    be cut away."""
+    p = bundle_input(project, **{**SWITCHES, "bundle.water_rule_flag_only": True,
+                                 "bundle.straightness_m": 100000.0})
+    assert run_it(p, "draw_bundles") in (0, 2)
+    row_list = rows(p)
+    assert len(row_list) >= 5
+    for sid, _, _, g in row_list:
+        assert g.length - Point(g.coords[0]).distance(Point(g.coords[-1])) < 0.01, sid
+    assert np.nanmin(k.minimal_dists([g for *_, g in row_list], 1000.0)) >= WEDGE_MIN - 1e-3
+    guides = k.read_gpkg(p.path_of.pattern, "guideline_lines")
+    keyline = guides[guides["source"].str.startswith("keyline")]
+    assert len(keyline) == 1
+    assert keyline.geometry.iloc[0].distance(k.level_geom(Point(0, 330))) < 0.05
+
+
+@pytest.mark.parametrize("straightness", [100.0, 20000.0])
+def test_offset_of_a_slanted_straight_line_is_one_row(project, straightness):
+    """Rounding noise must not split the offset rows, whatever the direction of the line."""
+    P = draw_bundles.parameters(project("b", config={"bundle.straightness_m": straightness}).cfg)
+    t = np.arange(-600.0, 601.0)
+    for angle in np.radians(range(7, 360, 31)):
+        line = LineString(np.column_stack([600400 + t * np.cos(angle), 200350 + t * np.sin(angle)]))
+        guide = draw_bundles.smooth_guide(line, P, box(600000, 200000, 600800, 200700), (600400, 200350))
+        assert [len(draw_bundles.shifted(guide, d, P)) for d in (-200, -25, 25, 200)] == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("value, expected", [(-1.0, 1), (float("nan"), 3)])
+def test_straightness_bad_value(project, value, expected):
+    assert run_it(bundle_input(project, **{"bundle.straightness_m": value}), "draw_bundles") == expected
