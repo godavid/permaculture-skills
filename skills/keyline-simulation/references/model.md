@@ -43,9 +43,10 @@ Equal totals can cover different numbers of pieces. Their ends alone cannot tell
 often a machine turns, how many passes it makes or how long the work takes.
 
 In `rain.md`, **Treated area** uses the cells inside the modelled land as the denominator. The momentum
-model fits each strip after breaks, skips and any length limit. It rejects overlapping strips and divides
-the area in each cell by the strip width to get the length used there. Multiplying each case's summed
-length (`subsoiling_m`) by its own width recovers that area to report precision. The engine can trim
+model fits each strip after breaks, skips and any length limit. It rejects overlapping strips. Dividing
+the area of the strip in each cell by its width gives a length. At the rim the model redistributes the
+share in cells whose centres lie outside the grid mask among interior cells of the same store. Multiplying
+the summed length (`subsoiling_m`) by the case's width recovers the treated area. The engine can trim
 floating-point excess in full cells. The slot alone counts as treatment. With both effects off there is none.
 
 **Change vs no ripping** is the change in `outflow_m3` divided by untreated outflow for the same soil,
