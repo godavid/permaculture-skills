@@ -1,0 +1,208 @@
+"""Reads one plan of a finished make_plan run, the same way for every field tool.
+
+    bash <skill>/scripts/run.sh plan_io <folder> [--plan <family or id>] [--draft] [--out <dir>]
+
+prints the numbered rows of the plan and writes `<out>/<name>-row-numbers.csv`
+(`row_no,row,bundle,k,length_m,trees`). Other scripts use it as a module:
+
+    import plan_io
+    a = plan_io.parser("What this tool does.").parse_args(argv)
+    plan = plan_io.load(a.folder, a.plan, a.draft)      # raises plan_io.PlanError(message, code)
+
+Row numbers. The row ids (`K10-k+2`) change on every redraw and sort as text (K10 before K2, +1
+before -1), so people in the field call a row by its number. The rows are numbered 1…n in this
+order: the bundle (`block_id`) in natural order, so K2 comes before K10; then `k` from negative to
+positive; then the piece of a cut row (`K2-k-1` before `K2-k-1.2`). A number belongs to one drawing
+of one plan: after a redraw, or in another plan, the same number can be another row. The
+`fingerprint` says which drawing the numbers belong to.
+
+Exit codes: 0 done; 1 the folder cannot be read (no `result/plan.json`, an unknown plan, unreadable
+files); 2 there is no plan to use (a sketch-only folder, no recommended plan and none named, or a
+failed plan without `--draft`).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+from functools import cached_property
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+
+import common
+
+ROW_FIELDS = ["row_no", "id", "block_id", "mode", "k", "length_m", "geometry"]
+TREE_FIELDS = ["row_no", "row", "tree", "x", "y", "lon", "lat"]
+UNREADABLE = (OSError, ValueError, RuntimeError, KeyError)   # pyogrio raises RuntimeError subclasses
+
+
+class PlanError(Exception):
+    """The plan cannot be used. `code` is the exit code: 1 unreadable input, 2 no usable plan."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def parser(description):
+    """The arguments that every field tool shares; the tool adds its own."""
+    ap = argparse.ArgumentParser(description=description)
+    ap.add_argument("folder", help="folder of a finished make_plan run (its --out)")
+    ap.add_argument("--plan", metavar="FAMILY_OR_ID", help="the plan to read (default: the recommended one)")
+    ap.add_argument("--draft", action="store_true", help="also accept a plan that failed its checks, marked DRAFT")
+    ap.add_argument("--out", metavar="DIR", help="folder for the output (default: <folder>/result)")
+    return ap
+
+
+class Plan:
+    """One plan of a finished run. Make it with `load`.
+
+    `config`, `boundary`, `passes` and `do_not_rip` are read at their first use: a file that cannot
+    be read raises PlanError with code 1 there, not in `load`."""
+
+    def __init__(self, folder, summary, info):
+        self.folder, self.summary, self.info = folder, summary, info
+        self.id, self.family, self.ok = info["id"], info["family"], bool(info["ok"])
+        self.draft = not self.ok
+        self.name = f"draft-{self.family}" if self.draft else self.family
+        self.label = f"{'DRAFT ' if self.draft else ''}{summary['name']} – {info['title']}"
+        self.crs, self.use = summary["crs"], summary["answers"]["use"]
+        self.tree_spacing_m = info["tree_spacing_m"]
+        rows = common.read_gpkg(self._source / "pattern.gpkg", "rows")
+        order = sorted(range(len(rows)), key=lambda i: (common.natural_key(rows.block_id.iloc[i]),
+                                                        int(rows.k.iloc[i]), common.natural_key(rows.id.iloc[i])))
+        rows = rows.iloc[order].reset_index(drop=True)
+        rows["row_no"] = np.arange(1, len(rows) + 1)
+        self.rows = rows[ROW_FIELDS]
+
+    @property
+    def _source(self):
+        return self.folder / "plans" / self.id
+
+    def _layer(self, file, name):
+        path = self._source / file
+        try:
+            if name not in common.gpkg_layers(path):
+                return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
+            return common.read_gpkg(path, name)
+        except UNREADABLE as error:
+            raise PlanError(f"{path} cannot be read: {error}", 1) from None
+
+    @cached_property
+    def config(self):
+        """The plan's configuration, as `common.load_config` gives it."""
+        try:
+            return common.load_config(self.folder / self.info["config"])
+        except SystemExit:    # load_config has printed what is wrong
+            raise PlanError(f"The configuration of the plan cannot be read: {self.info['config']}.", 1) from None
+
+    @cached_property
+    def boundary(self):
+        """The land as one geometry, in the plan's projection."""
+        path = self.folder / "data" / "boundary.gpkg"
+        try:
+            return shapely.union_all(common.read_gpkg(path, "boundary").geometry.values)
+        except UNREADABLE as error:
+            raise PlanError(f"{path} cannot be read: {error}", 1) from None
+
+    @cached_property
+    def passes(self):
+        """The plough passes between the rows; an empty frame when the plan has none."""
+        return self._layer("passes.gpkg", "passes")
+
+    @cached_property
+    def do_not_rip(self):
+        """The stretches that must not be ripped; an empty frame when the plan has none."""
+        return self._layer("no-rip.gpkg", "do_not_rip")
+
+    @cached_property
+    def fingerprint(self):
+        """12 hex characters that change when a row id or a row geometry changes."""
+        digest = hashlib.sha256()
+        for r in self.rows.itertuples():
+            digest.update(r.id.encode("utf-8") + b"\0" + shapely.to_wkb(r.geometry))
+        return digest.hexdigest()[:12]
+
+    def trees(self):
+        """The tree positions: on every row from its first vertex, one every `tree_spacing_m`,
+        numbered from 1 (the rule of the run's own tree table). Empty for subsoiling."""
+        table = []
+        if self.use != "subsoiling":
+            for r in self.rows.itertuples():
+                at = np.arange(0, r.geometry.length + 1e-9, self.tree_spacing_m)
+                table.extend((r.row_no, r.id, i, p)
+                             for i, p in enumerate(shapely.line_interpolate_point(r.geometry, at), 1))
+        if not table:
+            return pd.DataFrame(columns=TREE_FIELDS)
+        world = gpd.GeoSeries([t[3] for t in table], crs=self.rows.crs).to_crs(4326)
+        return pd.DataFrame([(row_no, row, i, p.x, p.y, q.x, q.y) for (row_no, row, i, p), q in zip(table, world)],
+                            columns=TREE_FIELDS)
+
+
+def load(folder, plan=None, draft=False) -> Plan:
+    """Read one plan of a finished run folder.
+
+    Input: folder (the `--out` of make_plan), plan (family or id; None: the recommended plan),
+    draft (True: a plan that failed its checks is accepted and marked as a draft).
+    Output: Plan. Raises PlanError with the exit code (see the module text).
+    """
+    folder = Path(folder)
+    file = folder / "result" / "plan.json"
+    if not file.is_file():
+        raise PlanError(f"No finished plan here: {file} does not exist. Give the --out folder of make_plan.", 1)
+    try:
+        summary = json.loads(file.read_text(encoding="utf-8"))
+    except UNREADABLE as error:
+        raise PlanError(f"{file} cannot be read: {error}", 1) from None
+    if summary["sketch"]:
+        raise PlanError("This folder holds a sketch, not a plan: the terrain data were too coarse to place rows.", 2)
+    plans = summary["plans"]
+    wanted = plan or summary["recommended"]
+    if not wanted:
+        raise PlanError("No plan is recommended here. Name one with --plan: "
+                        + ", ".join(p["id"] for p in plans) + ".", 2)
+    info = next((p for key in ("id", "family") for p in plans if p[key] == wanted), None)
+    if info is None:
+        raise PlanError(f'No plan "{wanted}" here. The plans are: ' + ", ".join(p["id"] for p in plans) + ".", 1)
+    if not info["ok"] and not draft:
+        raise PlanError(f'The plan "{info["id"]}" failed its checks. Use --draft to read it as a draft; '
+                        "a draft is not for marking out.", 2)
+    try:
+        return Plan(folder, summary, info)
+    except UNREADABLE as error:
+        raise PlanError(f'The rows of the plan "{info["id"]}" cannot be read: {error}', 1) from None
+
+
+def main(argv=None):
+    a = parser("Print the numbered rows of a finished plan and write the table of the numbers.").parse_args(argv)
+    try:
+        plan = load(a.folder, a.plan, a.draft)
+        trees = plan.trees().row_no.value_counts()
+    except PlanError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return error.code
+    table = [(r.row_no, r.id, r.block_id, int(r.k), f"{r.geometry.length:.2f}", int(trees.get(r.row_no, 0)))
+             for r in plan.rows.itertuples()]
+    out = Path(a.out) if a.out else plan.folder / "result"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"{plan.name}-row-numbers.csv"
+    with open(target, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["row_no", "row", "bundle", "k", "length_m", "trees"])
+        writer.writerows(table)
+    print(f"{plan.label} (drawing {plan.fingerprint})")
+    print(f"{'no':>4}  {'row':<14} {'bundle':<8} {'k':>3} {'length m':>9} {'trees':>6}")
+    for no, row, bundle, k, length, count in table:
+        print(f"{no:>4}  {row:<14} {bundle:<8} {k:>+3d} {length:>9} {count:>6}")
+    print(f"The numbers belong to this drawing of this plan. Table: {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
