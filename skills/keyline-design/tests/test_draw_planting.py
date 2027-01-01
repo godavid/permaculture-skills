@@ -179,9 +179,10 @@ def test_failed_plan_needs_draft(project):
     p = project("a")
     land(p, 0, 40, 120, 100)
     folder = finished_plan(p, [line(60), line(80)], ok=False)
-    assert draw(folder) == 2
+    assert draw(folder) == 2              # nothing is recommended
+    assert draw(folder, "--plan", "long") == 2
     assert not list((folder / "result").glob("*planting.html"))
-    assert draw(folder, "--draft", "--scale", 250) == 0
+    assert draw(folder, "--plan", "long", "--draft", "--scale", 250) == 0
     html = page(folder, "draft-long")
     assert len(sheets(html)) == 2
     assert all(sheet.count('<text class="draft" ') == 1 for sheet in sheets(html))
