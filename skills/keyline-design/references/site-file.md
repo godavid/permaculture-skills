@@ -214,6 +214,20 @@ more risky length as a share of the total cannot replace a passing Water first d
 `"guidelines.skew_pct": 0` under `expert.settings` to keep the guides level. Any explicit grade,
 including zero, takes precedence. A grade above the site's limits is never tried automatically.
 
+**Without local fitting** is a comparison with the same grade. The planner tries it when the
+locally fitted drawing won the graded Water first layout and both styles passed on level guides
+at the same smoothing, at or below 25% risk and within 5% of each other in total length.
+The extra drawing must pass the row checks and the risk limit. It must improve total length
+or risky share without worsening the other, losing planting sites or reducing the share at target
+spacing. The tree count does not apply to subsoiling. The minimum distance between rows must reach
+the smaller of the previous closest spacing and the target minus tolerance.
+
+If a previously used point loses all its rows, the title and `lost_points` name it. This rules
+out an automatic recommendation. Check these points before choosing this drawing manually.
+Otherwise it can represent Water first in the recommendation.
+Both the original Water first and Minimum gap drawings remain available when they passed.
+Use `--plan unfitted` to read the extra drawing when present.
+
 If no usual drawing qualifies and the graded trial meets the water limit but fails the row checks,
 the planner may try the same grade with narrower groups and local repairs. It limits parallel
 offsets to two row spacings on either side of a guide (`-narrow`), then one (`-single`). These trials

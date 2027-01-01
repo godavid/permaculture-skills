@@ -6,7 +6,7 @@ license: MIT
 
 # Keyline design
 
-You turn a property outline into up to four finished row plans, each measured line by line, with a
+You turn a property outline into up to five finished row plans, each measured line by line, with a
 recommendation and files for GPS and GIS. The scripts do the geometry. You ask, explain and warn.
 
 Talk to the user in their own language and in plain words. Explain a keyline term the first time you use it.
@@ -62,6 +62,8 @@ Open `result/map.html`, look at it yourself, then give the user:
   towards a valley), where the plough must stay lifted;
 - the assumptions you made for them (`decisions.md`), above all the machine width and what was kept clear;
 - every line under "Check these" on the map page;
+- any keypoints named in `lost_points` on the drawing without local fitting. It has no rows from those
+  points. Explain this before using its field files;
 - the files: `*-rows.kml` for a phone, `*-rows.gpx` for a GPS, `*-plan.gpkg` for GIS, `*-stakes.csv` and
   `*-trees.csv` for marking out.
 
