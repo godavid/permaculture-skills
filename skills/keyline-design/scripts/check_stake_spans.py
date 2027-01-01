@@ -410,7 +410,7 @@ def _load(cfg, path_of, complete):
         raise ValueError("The report does not come from the given release.")
     plan = [(v["line_id"], v["geom"]) for v in kit.start_lines(cfg, None)]
     kinks = {}
-    selected = None
+    row_line = None
     row_ids = set()
     if complete:
         # For an older release, also measure the deviation of a missing kink stake.
@@ -463,14 +463,25 @@ def _load(cfg, path_of, complete):
         lines[title] = g, separation
     if csv_location or fingerprint() != ident:
         raise ValueError("Extra stake, or a file changed while it was being read.")
-    return lines, ident, (selected, row_ids)
+    return lines, ident, (row_line, row_ids)
 
 
 def verification(config, complete, tolerance, lower=None, elapsed=None, place="peak", radius=None):
     ident = sha256(config.read_bytes()).hexdigest()
     cfg = k.load_config(config)
     k.check_project_crs(cfg)
-    lines, files_list, (rows, staked) = _load(cfg, k.file_paths(cfg), complete)
+    paths = k.file_paths(cfg)
+    lines, files_list, (rows, staked) = _load(cfg, paths, complete)
+    if complete:
+        # Matching the staked lines alone cannot detect a missing neighbour.
+        # Include unselected rows and the selection flags in the step 09 comparison.
+        issued = k.read_status(cfg)["steps"].get("09-stakeout", {})
+        expected = issued.get("input_sha256", {}).get(f"{paths.pattern}|rows")
+        digest = sha256()
+        k.update_layer_hash(digest, "rows", rows)
+        if digest.hexdigest() != expected:
+            raise ValueError("The complete row layer cannot be matched to the issued stake sheet.")
+        rows = rows[rows["selected"] == 1]
     if sha256(config.read_bytes()).hexdigest() != ident:
         raise ValueError("The configuration has changed.")
     limits = stake_clearance.limits(cfg, rows)

@@ -260,9 +260,10 @@ bash <skill>/scripts/run.sh check_paths --config keyline.toml --tolerance 0.3 --
 tried, `--together <seconds>` searches lines jointly, and `--movement <m>` (with `--together`) allows for stake
 position error.
 
-For a complete stake-out with bundle rows, read `row_clearance` on each trial. It joins the numbered stakes
+After a complete stake-out the rows layer must still match the one recorded at step 09, including the
+selection flags. For bundle rows, read `row_clearance` on each trial. It joins the numbered stakes
 of each row with its own stake list and keeps all other selected rows on the drawing. A guideline does not
-stand in for a row. Each pair uses its own minimum from step 07, including the separate rule for wedge
+stand in for a row. Each pair uses its step 07 minimum from the supplied configuration, including the rule for wedge
 infill. A conflict gives the row IDs, minimum allowed gap, planned and straight-line gaps, and the first
 stake number of each affected span on that trial. An empty list of spans on one side means that row stayed
 on the drawing. `unavailable` means the check could not run. Passing the minimum gap does not prove that a

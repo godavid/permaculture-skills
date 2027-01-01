@@ -33,6 +33,14 @@ def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
     assert "Row pairs below their minimum gap: 1" in capsys.readouterr().out
     assert p.path_of.stakeout_csv.read_bytes() == before
 
+    # The second row has no stakes. Deselecting it should not erase the warning
+    # from a comparison with the released sheet.
+    write_rows(p, [LineString([(-8, 200), (0, 202), (8, 200)]),
+                   LineString([(-.5, 176), (.5, 176)])], mode="bundle", k=[0, 1], selected=[1, 0])
+    with pytest.raises(ValueError, match="complete row layer"):
+        spans.verification(p.config, True, .1)
+    assert p.path_of.stakeout_csv.read_bytes() == before
+
 
 def test_guidelines_are_not_tree_rows(project):
     p = b_project(project, cell=2.)
