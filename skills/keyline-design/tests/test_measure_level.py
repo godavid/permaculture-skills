@@ -190,7 +190,8 @@ def test_another_raster_is_measured_and_named(project, capsys):
 
 def test_failed_plan_is_a_draft(project, capsys):
     folder = finished_plan(project("b"), [line(300)], level_m=LEVEL, ok=False)
-    code, text, table, report = measure(folder, capsys, name="draft-long")
+    # A failed plan is never the recommended one: it is named, and it needs no --draft here.
+    code, text, table, report = measure(folder, capsys, "--plan", "long", name="draft-long")
     assert code == 0
     assert "DRAFT" in text and report["draft"] is True
     assert "K1-k0" in table

@@ -1,0 +1,291 @@
+"""Measures how far the drawn rows of a finished plan depart from level.
+
+    bash <skill>/scripts/run.sh measure_level <folder> [--plan <family or id>] [--out <dir>]
+        [--tolerance <m>] [--dem <file>] [--step <m>]
+
+The drawn guide row is a smoothed, straightened and extended contour. This tool samples the FINAL
+rows of `plans/<id>/pattern.gpkg|rows` every `--step` metres (default 2) on a terrain model and
+reports the departure of each row, so that it can be seen before the rows are staked out.
+
+Surface: `<folder>/raster/work-dem.tif`, the surface the guides were traced on. `--dem` measures
+another raster of the same projection instead (for example `data/dem.tif`).
+
+Two kinds of row, never mixed:
+  guide   a bundle row with k = 0. Departure = ground height − planned level, positive where the
+          row lies above its level. The planned level is `level_m` of the
+          `pattern.gpkg|guideline_lines` record whose `id` is the row's `block_id`. With
+          `guidelines.skew_pct` above 0 the intended line falls: planned height = level_m −
+          skew · valley distance (`raster/valley-distance.tif`), so the row is compared on the
+          skewed surface. With `bundle.straightness_m` above 0 no contour is intended: the rows
+          are measured anyway and labelled "straightened on purpose".
+  offset  every other row. It is not level by design. Departure = ground height − the row's own
+          median height, as context only; an offset row is never counted as beyond the tolerance.
+
+Tolerance: `guidelines.contour_tol_m` of the plan's configuration, or `--tolerance`. The default
+0.05 m is an inference of this repository (M-E1, S-23), not a sourced limit.
+
+Output: `<out>/<name>-level.csv` (`row_no,row,kind,length_m,planned_level_m,max_dev_m,p90_dev_m,
+mean_abs_dev_m,within_tol_share,worst_at_m`; `max_dev_m` is the signed departure of the largest
+size, at the chainage `worst_at_m` from the row's first vertex; `p90_dev_m` and `mean_abs_dev_m`
+are of the absolute departure) and `<out>/<name>-level.json` (tolerance, surface, one summary for
+the guide rows and one for the offset rows, the samples and the samples without a height of every
+row, assumptions). `<out>` is `<folder>/result` unless `--out` is given. No other file is changed.
+
+What it cannot say. The raw contour is not stored, so this is the departure from the planned
+level on a surface, not the distance from the original contour. A height in the terrain model is
+not a level in the field: the vertical error of the model adds to every number.
+
+A plan that failed its checks is read too and marked DRAFT (`--draft` changes nothing here).
+Exit codes: 0 done, also when rows exceed the tolerance (the tool is informational only);
+1 bad input (an unreadable folder, plan or raster, a guide row without a level, a missing valley
+distance for a skewed plan); 2 there is no plan to use (see plan_io).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+from pathlib import Path
+import sys
+
+import numpy as np
+
+import common
+import plan_io
+
+STEP_M = 2.0
+CSV_FIELDS = ["row_no", "row", "kind", "length_m", "planned_level_m", "max_dev_m", "p90_dev_m", "mean_abs_dev_m",
+              "within_tol_share", "worst_at_m"]
+FIELD_NOTE = ("A height in the terrain model is not a level in the field: the vertical error of the model adds to "
+              "every number here. Check the level on site with an instrument before you stake a row.")
+
+
+def bad_input(message):
+    return plan_io.PlanError(message, common.CODE_BAD_INPUT)
+
+
+def open_surface(path):
+    if not Path(path).is_file():
+        raise bad_input(f"No raster here: {path}.")
+    try:
+        return common.Surface.open_raster(path)
+    except plan_io.UNREADABLE as error:
+        raise bad_input(f"{path} cannot be read: {error}") from None
+
+
+def guide_levels(plan):
+    """{bundle id: level_m} of the plan's `guideline_lines`."""
+    path = plan.folder / "plans" / plan.id / "pattern.gpkg"
+    try:
+        guides = common.read_gpkg(path, "guideline_lines")
+        return dict(zip(guides["id"].astype(str), guides["level_m"]))
+    except plan_io.UNREADABLE as error:
+        raise bad_input(f"{path}|guideline_lines cannot be read: {error}") from None
+
+
+def statistics(s, dev, tolerance):
+    """The figures of one row or of one group. Input: s (chainage, m), dev (signed departure, m;
+    NaN where the sample has no height), tolerance (m). Statistics use the samples with a height."""
+    has = np.isfinite(dev)
+    out = {"samples": int(dev.size), "missing_samples": int(dev.size - has.sum()), "max_dev_m": math.nan,
+           "p90_dev_m": math.nan, "mean_abs_dev_m": math.nan, "within_tol_share": math.nan, "worst": None}
+    if has.any():
+        size = np.abs(dev[has])
+        worst = int(np.flatnonzero(has)[np.argmax(size)])
+        out.update(max_dev_m=float(dev[worst]), p90_dev_m=float(np.percentile(size, 90)),
+                   mean_abs_dev_m=float(size.mean()), within_tol_share=float(np.mean(size <= tolerance)),
+                   worst=worst, worst_at_m=float(s[worst]))
+    return out
+
+
+def rounded(v, digits=4):
+    return round(float(v), digits) if v is not None and math.isfinite(v) else None
+
+
+def text(v, digits):
+    return "" if v is None or not math.isfinite(v) else f"{v:.{digits}f}"
+
+
+def measure(a):
+    """Measure the plan named by the arguments. Output: the report (dict) with the `table` of the
+    CSV rows. Raises plan_io.PlanError."""
+    step = a.step
+    if not (math.isfinite(step) and step > 0):
+        raise bad_input("--step must be a length above 0 m.")
+    plan = plan_io.load(a.folder, a.plan, draft=True)
+    tolerance = a.tolerance if a.tolerance is not None else float(common.value(plan.config, "guidelines.contour_tol_m"))
+    if not (math.isfinite(tolerance) and tolerance >= 0):
+        raise bad_input("The tolerance must be a length of 0 m or more.")
+    skew_pct = float(common.value(plan.config, "guidelines.skew_pct"))
+    straightness = float(common.value(plan.config, "bundle.straightness_m"))
+
+    raster = plan.folder / "raster"
+    surface_path = Path(a.dem) if a.dem else raster / "work-dem.tif"
+    surface = open_surface(surface_path)
+    is_guide = ((plan.rows["mode"] == common.BUNDLE_MODE) & (plan.rows["k"] == 0)).to_numpy()
+    levels, guide_surface = {}, surface
+    if is_guide.any():
+        levels = guide_levels(plan)
+        if skew_pct > 0:
+            distance = raster / "valley-distance.tif"
+            if not distance.is_file():
+                raise bad_input(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), and the intended "
+                                f"fall needs the valley distance: {distance} does not exist.")
+            try:
+                guide_surface = common.skewed(surface, open_surface(distance), skew_pct / 100.0)
+            except ValueError as error:
+                raise bad_input(f"{surface_path} and {distance} do not share one grid ({error}). With a skew, "
+                                "measure a raster on the grid of the working DEM.") from None
+
+    table, rows, groups = [], [], {"guide": [], "offset": []}
+    for r, guide in zip(plan.rows.itertuples(), is_guide):
+        kind = "guide" if guide else "offset"
+        if guide:
+            planned = levels.get(str(r.block_id))
+            if common.has_no_value(planned):
+                raise bad_input(f"The guide row {r.id} (row {r.row_no}) has no level: bundle {r.block_id} has no "
+                                "level_m in the guideline_lines layer of the plan.")
+            m = common.sampling_step(guide_surface, r.geometry, step)
+            reference = float(planned)
+        else:
+            m = common.sampling_step(surface, r.geometry, step)
+            planned = None
+            reference = float(np.nanmedian(m["z"])) if np.isfinite(m["z"]).any() else math.nan
+        dev = m["z"] - reference
+        f = statistics(m["s"], dev, tolerance)
+        groups[kind].append((r, m["L"], m["s"], dev, f))
+        table.append({"row_no": r.row_no, "row": r.id, "kind": kind, "length_m": text(m["L"], 2),
+                      "planned_level_m": text(planned, 3), "max_dev_m": text(f["max_dev_m"], 4),
+                      "p90_dev_m": text(f["p90_dev_m"], 4), "mean_abs_dev_m": text(f["mean_abs_dev_m"], 4),
+                      "within_tol_share": text(f["within_tol_share"], 4), "worst_at_m": text(f.get("worst_at_m"), 2)})
+        rows.append({"row_no": int(r.row_no), "row": r.id, "kind": kind, "samples": f["samples"],
+                     "missing_samples": f["missing_samples"]})
+
+    summaries = {}
+    for kind, members in groups.items():
+        f = statistics(np.concatenate([s for *_, s, _, _ in members] or [np.empty(0)]),
+                       np.concatenate([dev for *_, dev, _ in members] or [np.empty(0)]), tolerance)
+        summary = {"rows": len(members), "length_m": rounded(sum(L for _, L, *_ in members), 2),
+                   "samples": f["samples"], "missing_samples": f["missing_samples"],
+                   **{key: rounded(f[key]) for key in ("max_dev_m", "p90_dev_m", "mean_abs_dev_m", "within_tol_share")},
+                   "worst_row_no": None, "worst_at_m": rounded(f.get("worst_at_m"), 2)}
+        if f["worst"] is not None:
+            ends = np.cumsum([dev.size for *_, dev, _ in members])
+            summary["worst_row_no"] = int(members[int(np.searchsorted(ends, f["worst"], side="right"))][0].row_no)
+        summaries[kind] = summary
+    # Only the guide rows follow a level, so only they are compared with the tolerance.
+    summaries["guide"]["rows_beyond_tolerance"] = sum(
+        1 for *_, f in groups["guide"] if f["worst"] is not None and abs(f["max_dev_m"]) > tolerance)
+    summaries["guide"]["straightened_on_purpose"] = straightness > 0
+
+    return {
+        "plan": plan.label, "plan_id": plan.id, "name": plan.name, "draft": plan.draft, "drawing": plan.fingerprint,
+        "out": str(Path(a.out) if a.out else plan.folder / "result"),
+        "surface": str(surface_path),
+        "surface_note": ("another raster, given with --dem" if a.dem
+                         else "the working DEM, the surface the guides were traced on"),
+        "step_m": step, "tolerance_m": tolerance,
+        "tolerance_source": "--tolerance" if a.tolerance is not None else "guidelines.contour_tol_m",
+        "skew_pct": skew_pct, "straightness_m": straightness,
+        "guide": summaries["guide"], "offset": summaries["offset"], "rows": rows,
+        "assumptions": [
+            FIELD_NOTE,
+            "The raw contour is not stored anywhere: the figures are the departure from the planned level on the "
+            "measured surface, not the distance from the original contour.",
+            "Guide rows are the bundle rows with k = 0. Their departure is the ground height minus the planned "
+            "level (level_m of the bundle's guideline), positive where the row lies above its level."
+            + (f" With the skew of {skew_pct:g} % the planned height is level_m minus the skew times the valley "
+               "distance; a sample without a valley distance counts as a sample without a height."
+               if skew_pct > 0 else ""),
+            *([f"The guide rows were straightened on purpose (bundle.straightness_m = {straightness:g}): no contour "
+               "is intended, and their departure is the price of the straighter row, not a drawing error."]
+              if straightness > 0 else []),
+            "Offset rows are not level by design. Their departure is from the row's own median height, it is "
+            "context only, and it is never counted as beyond the tolerance.",
+            "The tolerance default (guidelines.contour_tol_m, 0.05 m) is an inference of this repository "
+            "(M-E1, S-23), not a sourced limit.",
+            "The share within the tolerance is the share of the evenly spaced samples that have a height; it "
+            "stands for the share of the length (inference). Samples without a height (outside the raster or "
+            "no data) are counted and are left out of the figures.",
+            "Informational only: this report changes no verdict of the plan.",
+        ],
+        "table": table,
+    }
+
+
+def print_group(title, summary, table, rows, tolerance, guide):
+    print(title)
+    if not summary["rows"]:
+        print("  none")
+        return
+    print(f"  {'no':>4}  {'row':<14} {'length m':>9} {'level m':>9} {'largest m':>10} {'p90 m':>8} {'mean m':>8} "
+          f"{'within':>7} {'worst at m':>11} {'no height':>10}")
+    for t, r in zip(table, rows):
+        share = f"{100 * float(t['within_tol_share']):.0f} %" if t["within_tol_share"] else "-"
+        print(f"  {t['row_no']:>4}  {t['row']:<14} {t['length_m']:>9} {t['planned_level_m'] or '-':>9} "
+              f"{t['max_dev_m'] or '-':>10} {t['p90_dev_m'] or '-':>8} {t['mean_abs_dev_m'] or '-':>8} {share:>7} "
+              f"{t['worst_at_m'] or '-':>11} {r['missing_samples']:>10}")
+    line = f"  Summary: {summary['rows']} row(s), {summary['length_m']:.0f} m"
+    if summary["max_dev_m"] is None:
+        line += "; no sample has a height"
+    else:
+        line += (f"; largest departure {summary['max_dev_m']:+.3f} m (row {summary['worst_row_no']} at "
+                 f"{summary['worst_at_m']:.0f} m), p90 {summary['p90_dev_m']:.3f} m, mean {summary['mean_abs_dev_m']:.3f} m; "
+                 f"{100 * summary['within_tol_share']:.0f} % of the samples within {tolerance:g} m")
+    if guide:
+        line += f"; {summary['rows_beyond_tolerance']} row(s) beyond the tolerance"
+    print(line + ".")
+    if summary["missing_samples"]:
+        print(f"  {summary['missing_samples']} of {summary['samples']} samples have no height (outside the raster "
+              "or no data): they are not in the figures.")
+
+
+def main(argv=None):
+    ap = plan_io.parser("Measure how far the drawn rows of a finished plan depart from level. Informational only.")
+    ap.add_argument("--tolerance", type=float, metavar="M",
+                    help="tolerance in metres (default: guidelines.contour_tol_m of the plan)")
+    ap.add_argument("--dem", metavar="FILE", help="measure this raster (default: <folder>/raster/work-dem.tif)")
+    ap.add_argument("--step", type=float, default=STEP_M, metavar="M", help="sampling step in metres (default 2)")
+    a = ap.parse_args(argv)
+    try:
+        report = measure(a)
+    except plan_io.PlanError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return error.code
+
+    table, out, name = report.pop("table"), Path(report.pop("out")), report.pop("name")
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / f"{name}-level.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, CSV_FIELDS)
+        writer.writeheader()
+        writer.writerows(table)
+    (out / f"{name}-level.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+    tolerance, guide = report["tolerance_m"], report["guide"]
+    print(f"{report['plan']} (drawing {report['drawing']})")
+    if report["draft"]:
+        print("DRAFT: this plan failed its checks. A draft is not for marking out.")
+    print(f"Surface: {report['surface']} ({report['surface_note']}), sampled every {report['step_m']:g} m.")
+    print(f"Tolerance: {tolerance:g} m ({report['tolerance_source']}"
+          + ("; an inference of this repository (M-E1, S-23), not a sourced limit)."
+             if report["tolerance_source"] != "--tolerance" else ")."))
+    title = "Guide rows (bundle rows with k = 0): ground height minus the planned level"
+    if report["skew_pct"] > 0:
+        title += f", on the skewed surface (skew {report['skew_pct']:g} %)"
+    if guide["straightened_on_purpose"]:
+        title += f"; straightened on purpose (bundle.straightness_m = {report['straightness_m']:g}), no contour is intended"
+    pairs = list(zip(table, report["rows"]))
+    for kind, heading in (("guide", title), ("offset", "Offset rows: not level by design; departure from the row's "
+                                                       "own median height, context only, no tolerance applies")):
+        members = [p for p in pairs if p[0]["kind"] == kind]
+        print_group(heading, report[kind], [t for t, _ in members], [r for _, r in members], tolerance, kind == "guide")
+    print("The raw contour is not stored: this is the departure from the planned level on the surface, not the "
+          "distance from the original contour.")
+    print(FIELD_NOTE)
+    print(f"Informational only, no verdict is changed. Tables: {out / f'{name}-level.csv'}, "
+          f"{out / f'{name}-level.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
