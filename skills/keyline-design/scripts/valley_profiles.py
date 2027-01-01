@@ -90,7 +90,7 @@ def _drop_note(p, drop):
     reach = drop["window_m"]
     return (f'{p.id} · Within {reach / 2:g} m, the largest drop in fitted slope at an eligible sample is '
             f'{place} ({drop["s_m"]:.1f} m from the valley head). '
-            f'The slopes fitted over {reach:g} m on each side are {drop["above_pct"]:.2f}% above and '
+            f'The slopes fitted to samples within {reach:g} m on each side are {drop["above_pct"]:.2f}% above and '
             f'{drop["below_pct"]:.2f}% below. Positive slopes fall downhill. '
             'Check the change on site. The planned point stays in place.')
 
