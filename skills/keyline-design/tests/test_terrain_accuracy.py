@@ -5,6 +5,7 @@ import math
 import pytest
 from shapely import LineString
 
+import plan_io
 import terrain_accuracy
 from plan_folder import finished_plan
 
@@ -101,7 +102,14 @@ def test_relative_accuracy_replaces_the_figure_in_the_noise_only(project):
     assert run(folder, "--relative-accuracy", "0.02") == 0
     r = report(folder)
     assert r["relative_accuracy_m"] == 0.02 and r["gradient_noise"]["accuracy_used_m"] == 0.02
-    assert r["gradient_noise"]["noise_pct"] == pytest.approx(math.sqrt(2) * 0.02 / 30.0 * 100.0, rel=1e-3)
+    # 0.02 m is already the error of a height difference: 0.02 / 30 = 0.0667 %, no sqrt(2).
+    assert r["gradient_noise"]["noise_pct"] == pytest.approx(0.06667, abs=1e-5)
+    assert r["gradient_noise"]["formula"] == "accuracy_used_m / window_m * 100"
+    level = next(x for x in r["thresholds"] if x["key"] == "LEVEL_PCT")
+    assert level["ratio"] == pytest.approx(0.3 / (0.02 / 30.0 * 100.0), rel=1e-3)
+    assert level["window_to_leave_noise_m"] == pytest.approx(2 * 0.02 * 100.0 / 0.3, abs=1e-3)
+    text = (folder / "result" / "long-accuracy.md").read_text(encoding="utf-8")
+    assert "0.02 m ÷ 30 m = **0.067 %**" in text and "√2 · 0.02" not in text
     assert r["sideways"]["all_rows"]["median_m"] == pytest.approx(2.0, abs=0.01)     # still from 0.1 m
     assert r["contour_tolerance"]["ratio"] == pytest.approx(0.5)                      # 0.05 m against 0.1 m
 
@@ -115,11 +123,16 @@ def test_thresholds_are_classified(project):
     assert set(t) == {"metrics.deadband_percent", "metrics.p90_max_pct", "metrics.max_max_pct",
                       "metrics.sensitivity_thresholds_pct[0]", "metrics.sensitivity_thresholds_pct[1]",
                       "metrics.sensitivity_thresholds_pct[2]", "metrics.sensitivity_thresholds_pct[3]",
-                      "bundle.design_margin_pct", "guidelines.skew_margin_max_pct", "LEVEL_PCT"}
+                      "bundle.design_margin_pct", "guidelines.skew_margin_max_pct", "LEVEL_PCT",
+                      "metrics.p90_max_pct - bundle.design_margin_pct",
+                      "metrics.max_max_pct - bundle.design_margin_pct"}
     expected = {"metrics.deadband_percent": (0.02, True), "metrics.p90_max_pct": (1.0, False),
                 "metrics.max_max_pct": (2.0, False), "metrics.sensitivity_thresholds_pct[1]": (1.5, False),
                 "bundle.design_margin_pct": (0.1, True), "guidelines.skew_margin_max_pct": (1.0, False),
-                "LEVEL_PCT": (0.3, True)}
+                "LEVEL_PCT": (0.3, True),
+                # The limits the design cuts by: the configured p90 of 1.0 % is above the noise, 0.9 % is not.
+                "metrics.p90_max_pct - bundle.design_margin_pct": (0.9, True),
+                "metrics.max_max_pct - bundle.design_margin_pct": (1.9, False)}
     for key, (value, within) in expected.items():
         assert t[key]["value_pct"] == value and t[key]["within_noise"] is within
         assert t[key]["ratio"] == pytest.approx(value / noise, rel=1e-3)
@@ -127,6 +140,16 @@ def test_thresholds_are_classified(project):
         assert t[key]["window_to_leave_noise_m"] == pytest.approx(2 * math.sqrt(2) * 0.1 * 100.0 / value, rel=1e-3)
     text = (folder / "result" / "long-accuracy.md").read_text(encoding="utf-8")
     assert "within noise" in text and "metrics.deadband_percent" in text and "LEVEL_PCT" in text
+
+
+def test_design_limits_are_the_ones_the_planner_cuts_by(project):
+    import draw_bundles
+    folder = plane(project, settings={"bundle.design_margin_pct": 0.25})
+    assert run(folder) == 0
+    t = {x["key"]: x["value_pct"] for x in report(folder)["thresholds"]}
+    p = draw_bundles.parameters(plan_io.load(folder, None, draft=True).config)
+    assert t["metrics.p90_max_pct - bundle.design_margin_pct"] == pytest.approx(100 * p.T)
+    assert t["metrics.max_max_pct - bundle.design_margin_pct"] == pytest.approx(100 * p.Tm)
 
 
 def test_skew_is_a_threshold_only_above_zero(project):

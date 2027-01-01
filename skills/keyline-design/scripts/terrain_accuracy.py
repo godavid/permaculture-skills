@@ -14,12 +14,16 @@ inference, with the assumptions written into the report.
      median, 10th and 90th percentile by length, and the share of length where it is more than
      the row spacing, for the guide rows (k = 0) and for all rows. Where the ground is flatter than
      SLOPE_FLOOR_PCT the value is reported as undefined, with the share of length.
-  2. Gradient noise over the window W = metrics.window_m: sqrt(2) * accuracy / W, in percent.
-     It assumes independent errors at the two ends of the window. An RMSE is an absolute accuracy
-     and the error between nearby cells is usually smaller, so this is an upper estimate;
-     `--relative-accuracy` replaces the figure in this formula only.
+  2. Gradient noise over the window W = metrics.window_m: the error of the height difference
+     between the two ends of the window / W, in percent. From the accuracy (a per-cell error) that
+     difference error is sqrt(2) * accuracy, assuming independent errors at the two ends; an
+     absolute accuracy is usually worse than the error between nearby cells, so this is an upper
+     estimate. `--relative-accuracy` is defined as the difference error itself (RMSE of the height
+     difference between two cells one window apart): it is used without sqrt(2), and here only.
   3. Every gradient threshold of the plan's configuration against that noise: the ratio, "within
      noise" when the ratio is below NOISE_FACTOR, and the window at which it would leave the noise.
+     For the p90 and maximum limits also the effective design limits, the configured limit minus
+     bundle.design_margin_pct, which draw_bundles cuts by.
   4. guidelines.contour_tol_m against the accuracy.
   5. Context, when the files exist: the terrain source and the roughness that step 01 measured.
 
@@ -47,6 +51,7 @@ SAMPLE_STEP_M = 2.0        # distance between the sampling points along a row
 THRESHOLD_KEYS = ("metrics.deadband_percent", "metrics.p90_max_pct", "metrics.max_max_pct",
                   "metrics.sensitivity_thresholds_pct", "bundle.design_margin_pct",
                   "guidelines.skew_margin_max_pct", "guidelines.skew_pct")
+DESIGN_LIMIT_KEYS = ("metrics.p90_max_pct", "metrics.max_max_pct")   # draw_bundles cuts at these minus the margin
 ASSUMPTIONS = (
     "The stated vertical accuracy is read as a standard error (RMSE, one sigma) in metres. It is quoted as given "
     "and is not checked here.",
@@ -54,10 +59,15 @@ ASSUMPTIONS = (
     "that distance. It is a one-sigma figure, like the accuracy.",
     f"Where the ground is flatter than {SLOPE_FLOOR_PCT:g} % the sideways position is reported as undefined: the "
     "division would give a very large number that means nothing. The floor is our own convention.",
-    "Gradient noise = sqrt(2) * accuracy / window. It assumes independent errors at the two ends of the window.",
-    "An RMSE is an absolute accuracy. The error between nearby cells is usually smaller (relative accuracy), so the "
-    "gradient noise from an absolute figure is an upper estimate. A relative accuracy, when given, replaces the "
-    "figure in the gradient noise only.",
+    "Gradient noise = error of the height difference between the two ends of the window / window. From an absolute "
+    "accuracy (a per-cell error) that difference error is sqrt(2) * accuracy, assuming independent errors at the "
+    "two ends.",
+    "An RMSE is usually an absolute accuracy. The error between nearby cells is usually smaller, so the gradient "
+    "noise from an absolute figure is an upper estimate. A relative accuracy, when given, is read as the standard "
+    "error (RMSE) of the height difference between two cells one window apart: it is used as it is, without "
+    "sqrt(2), and in the gradient noise only.",
+    "The window at which a threshold would leave the noise assumes that the height-difference error stays the same "
+    "over a longer window.",
     f"A threshold is called within noise when it is less than {NOISE_FACTOR:g} times the gradient noise. The "
     f"factor {NOISE_FACTOR:g} is our own convention, not a standard.",
     "All formulas here are inference: this repository has no published source for them. The report says what the "
@@ -114,7 +124,16 @@ def sideways(surface, lines, accuracy, spacing):
     return out
 
 
-def thresholds(config, noise_pct, noise_accuracy):
+def difference_error(accuracy, relative):
+    """Standard error (m) of the height difference between the two ends of a gradient window.
+
+    `accuracy` is a per-cell error, so two independent ends give sqrt(2) times it; `relative`, when
+    given, already is the error of a height difference.
+    """
+    return math.sqrt(2) * accuracy if relative is None else relative
+
+
+def thresholds(config, noise_pct, difference_m):
     """Every gradient threshold of the plan against the gradient noise. Output: list of dict."""
     found = []
     for key in THRESHOLD_KEYS:
@@ -123,11 +142,14 @@ def thresholds(config, noise_pct, noise_accuracy):
             found.extend((f"{key}[{i}]", v) for i, v in enumerate(value))
         elif key != "guidelines.skew_pct" or value > 0:
             found.append((key, value))
+            if key in DESIGN_LIMIT_KEYS:
+                margin = common.value(config, "bundle.design_margin_pct")
+                found.append((f"{key} - bundle.design_margin_pct", round(value - margin, 6)))
     found.append(("LEVEL_PCT", LEVEL_PCT))
     return [{"key": key, "value_pct": value, "ratio": round(value / noise_pct, 6),
              "within_noise": value < NOISE_FACTOR * noise_pct,
              # The window at which the threshold is exactly NOISE_FACTOR times the noise.
-             "window_to_leave_noise_m": (round(NOISE_FACTOR * math.sqrt(2) * noise_accuracy * 100.0 / value, 3)
+             "window_to_leave_noise_m": (round(NOISE_FACTOR * difference_m * 100.0 / value, 3)
                                          if value > 0 else None)}
             for key, value in found]
 
@@ -173,7 +195,9 @@ def markdown(r):
         "",
         f"- Vertical accuracy (standard error, RMSE): {r['vertical_accuracy_m']:g} m",
         f"- Basis, as given: {r['basis']}",
-        f"- Relative accuracy: {'not given' if relative is None else f'{relative:g} m (used for the gradient noise only)'}",
+        "- Relative accuracy: " + ("not given" if relative is None else
+                                    f"{relative:g} m (standard error of the height difference between two cells one "
+                                    "window apart; used for the gradient noise only)"),
         "",
         "## Sideways uncertainty of a level line",
         "",
@@ -196,12 +220,14 @@ def markdown(r):
         "",
         "## Gradient noise",
         "",
-        f"√2 · {n['accuracy_used_m']:g} m ÷ {n['window_m']:g} m = **{n['noise_pct']:.3f} %** over the window of "
-        f"`metrics.window_m`. The figure used is the {n['accuracy_kind']} accuracy. It assumes independent errors at "
-        "the two ends of the window. "
-        + ("An RMSE is an absolute accuracy and the error between nearby cells is usually smaller, so this is an upper "
-           "estimate; give `--relative-accuracy` when the source states one."
+        f"{'√2 · ' if relative is None else ''}{n['accuracy_used_m']:g} m ÷ {n['window_m']:g} m = "
+        f"**{n['noise_pct']:.3f} %** over the window of `metrics.window_m`. The figure used is the "
+        f"{n['accuracy_kind']} accuracy. "
+        + ("It is a per-cell error, and the two ends of the window are assumed independent, hence √2. An RMSE is an "
+           "absolute accuracy and the error between nearby cells is usually smaller, so this is an upper estimate; "
+           "give `--relative-accuracy` when the source states one."
            if relative is None else
+           "It is the standard error of the height difference between the two ends of the window, so no √2 applies. "
            "The absolute accuracy is not used here: the error between nearby cells is what tilts a window."),
         "",
         "## Thresholds of the plan against the noise",
@@ -219,6 +245,10 @@ def markdown(r):
     lines += [
         "",
         "`LEVEL_PCT` is a constant of make_plan: a ripped line flatter than this is treated as level.",
+        "",
+        "Step 07 judges a row by `metrics.p90_max_pct` and `metrics.max_max_pct`. The design of the bundle rows "
+        "(draw_bundles) works to stricter limits, each of them minus `bundle.design_margin_pct`: the two lines "
+        "named with that subtraction are the numbers the design cuts by.",
         "",
         "## Contour tolerance",
         "",
@@ -249,7 +279,8 @@ def main(argv=None):
                     help="vertical accuracy of the terrain model as a standard error (RMSE), m; required, no default")
     ap.add_argument("--basis", nargs="?", help="where the accuracy figure comes from; required")
     ap.add_argument("--relative-accuracy", nargs="?", const="", metavar="M",
-                    help="accuracy between nearby cells, m; replaces the figure in the gradient noise only")
+                    help="standard error (RMSE) of the height difference between two cells one gradient window "
+                         "apart, m; used without sqrt(2), and in the gradient noise only")
     a = ap.parse_args(argv)
     accuracy = positive(a.vertical_accuracy)
     relative = None if a.relative_accuracy is None else positive(a.relative_accuracy)
@@ -268,8 +299,8 @@ def main(argv=None):
         config = plan.config
         surface = common.Surface.open_raster(plan.folder / "raster" / "work-dem.tif")
         window, spacing = common.value(config, "metrics.window_m"), plan.info["spacing_m"]
-        noise_accuracy = accuracy if relative is None else relative
-        noise_pct = math.sqrt(2) * noise_accuracy / window * 100.0
+        difference_m = difference_error(accuracy, relative)
+        noise_pct = difference_m / window * 100.0
         tolerance = common.value(config, "guidelines.contour_tol_m")
         report = {
             "plan": plan.label, "plan_id": plan.id, "draft": plan.draft,
@@ -279,12 +310,14 @@ def main(argv=None):
                          "slope_floor_pct": SLOPE_FLOOR_PCT, "sample_step_m": SAMPLE_STEP_M,
                          "guide_rows": sideways(surface, plan.rows.geometry[plan.rows.k == 0], accuracy, spacing),
                          "all_rows": sideways(surface, plan.rows.geometry, accuracy, spacing)},
-            "gradient_noise": {"formula": "sqrt(2) * accuracy_used_m / window_m * 100", "window_m": window,
-                               "accuracy_used_m": noise_accuracy,
+            "gradient_noise": {"formula": ("sqrt(2) * " if relative is None else "")
+                                          + "accuracy_used_m / window_m * 100",
+                               "window_m": window,
+                               "accuracy_used_m": accuracy if relative is None else relative,
                                "accuracy_kind": "absolute" if relative is None else "relative",
                                "noise_pct": round(noise_pct, 5), "upper_estimate": relative is None},
             "noise_factor": NOISE_FACTOR,
-            "thresholds": thresholds(config, noise_pct, noise_accuracy),
+            "thresholds": thresholds(config, noise_pct, difference_m),
             "contour_tolerance": {"key": "guidelines.contour_tol_m", "value_m": tolerance,
                                   "ratio": round(tolerance / accuracy, 4),
                                   "within_noise": tolerance < NOISE_FACTOR * accuracy},
