@@ -117,7 +117,7 @@ Distances start at the top of that profile. The vertical scale is stretched. The
 chart flags missing heights at either end. Check the change of slope on site, especially where
 valleys meet.
 
-Purple rings on a passing drawing mark dips in a tree row. The working terrain must rise on both
+Purple rings on a passing drawing mark dips in a tree row or a ripped line. The terrain must rise on both
 sides by at least 0.3% on average over half the slope window. At the default 15 m each way, this
 is only 4.5 cm. On a flat bottom the marker prefers the centre. If that fails it checks other
 positions along the bottom for a sufficient rise both ways. Height errors alone can cause a
