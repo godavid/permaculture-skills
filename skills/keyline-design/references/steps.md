@@ -317,7 +317,7 @@ have no command line; `draw_variant` and `check_stake_spans` use them.
 
 ## Field outputs
 
-Six tools read one plan of a finished `make_plan` run and write what the field needs. None of them draws,
+These tools read one plan of a finished `make_plan` run and write what the field needs. None of them draws,
 moves or judges a row, and none changes a verdict of the plan. Run them by hand, after `make_plan`:
 
 ```bash
@@ -360,6 +360,28 @@ bash <skill>/scripts/run.sh plan_io keyline-plan
 Exit codes: 0 done. 1: no `result/plan.json`, an unknown plan, unreadable or changed files, or a table that cannot
 be written. 2: a sketch-only folder, no recommended plan and none named with `--plan`, or a failed plan without
 `--draft`.
+
+### `check_alley_width` — room between protected rows
+
+Give the clear width needed (`--width`, positive) and how far to keep from **each** row centre
+(`--setback`, zero or more), both in metres. Include any working margin in the figures. For example,
+a 4 m implement and a 1.5 m setback on either side need at least 7 m between the centres.
+
+```bash
+bash <skill>/scripts/run.sh check_alley_width keyline-plan --width 4 --setback 1.5
+```
+
+`<name>-alley-width.json` identifies the drawing, its closest pair and every pair short of the required
+centre distance by more than one micrometre. It measures the complete curves in the horizontal plane,
+including row ends. Each pair gives one place of closest approach, with the row numbers, ids, distance
+from the start of each row (`at_m`) and whether that place is an end. Ties can have other locations.
+Free width stops at zero. If setbacks overlap, `missing_m` includes the overlap.
+
+This measures a gap between two lines. There may be other rows or obstacles between them, and the
+closest pair of points need not face each other. Check the actual route, turns and field positions separately.
+
+Exit codes: 0 measured, including shortfalls. 1 for unusable dimensions, input or output. 2 for no usable plan,
+fewer than two rows or a missing or nonnumeric option.
 
 ### `export_guidance`: lines for a tractor display
 

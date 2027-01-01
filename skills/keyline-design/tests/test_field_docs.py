@@ -9,7 +9,8 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
 PAGES = [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))]
-FIELD_TOOLS = ["plan_io", "export_guidance", "assign_species", "draw_planting", "terrain_accuracy", "measure_level"]
+FIELD_TOOLS = ["plan_io", "check_alley_width", "export_guidance", "assign_species", "draw_planting",
+               "terrain_accuracy", "measure_level"]
 NOT_TESTED = "not tested on a real display"
 
 
