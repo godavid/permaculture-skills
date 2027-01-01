@@ -142,7 +142,7 @@ Treat a generated plan as a design hypothesis to stake out and monitor.
 
 | ID | Question and working answer | Basis | Uncertain |
 |---|---|---|---|
-| H-1 | Keypoint: inflection point or flattening? Use the flattening; keep the inflection point as a reference mark only. | Disputed: KP p. 11, 36, 63; NM p. 10 against D2 4:17, K1 5:19 | That the inflection point always lies above the keypoint is an inference. |
+| H-1 | Keypoint: inflection point or flattening? Use the flattening; keep the inflection point as a reference mark only. | Disputed: KP p. 11, 36, 63; NM p. 10 against D2 4:17, K1 5:19. For an alternative based on mapped hollows see OZ pp. 567–568. | That the inflection point always lies above the keypoint is an inference. In OZ the proximity test against five reservoirs was inconclusive (p = 0.31, p. 570). It did not test where the valley profile flattens. |
 | H-6 | Starting line level or falling? Level by default; a 0.5% one-way fall for a ditch; tilting up to 1% down toward both ridges only as a fallback when rows drain into the valley. | Disputed: KP p. 10, 33, 37; NM p. 10; D1 55:56; S1 42:15 | The fallback role is an inference. |
 | H-10 | Channel gradients range 0.25–2%. Diversion about 0.5%, irrigation 0.33–0.40%, 2% only as an erosion ceiling; no reverse fall. | Disputed numbers, agreed 0.25–0.5%: KP p. 37, 39; RW p. 52; NM p. 34 | Depends on soil and purpose. |
 | H-13 | Contour timber belts or tree rows on the pattern? Both exist: wide belts on contour or keyline, narrow rows on the pattern lines. | Disputed: KP p. 45–48; M5 1:33; K1 24:13; D3 35:35 | That they serve different functions is an inference. |
@@ -193,6 +193,7 @@ The books and transcripts are under copyright and are not included; the rules ab
 | KP | P. A. Yeomans | 1954 | *The Keyline Plan*. Self-published, Sydney; digitised by the Soil and Health Library with a 1993 introduction by Allan Yeomans. | none recorded |
 | RW | Doherty, Jeeves & Pavlov | 2015 | *Regrarians eHandbook, 3. Water*. Regrarians Ltd. (Some evidence suggests a later revision.) | none recorded |
 | NM | M. Walton, J. W. Jansens, J. Adams, M. Tatro, T. E. Gadzia | 2019 | *Applying Keyline Design Principles to Slope Wetland Restoration in a Headwater Ecosystem*. New Mexico Environment Department, Santa Fe. | none recorded |
+| OZ | K. Özgün | 2026 | *Automating Keyline Planning for Urban Landscapes: A Computational Workflow for Water-Sensitive Design*. Journal of Digital Landscape Architecture 11, pp. 564–573. | [Paper](https://gispoint.de/fileadmin/user_upload/paper_gis_open/DLA_2026/537770054.pdf) |
 
 ### Videos
 

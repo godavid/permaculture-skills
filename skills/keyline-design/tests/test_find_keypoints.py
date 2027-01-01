@@ -354,6 +354,107 @@ def test_window_check_matches_separate_step_03_runs(project):
         assert first == row["s_m"]
 
 
+@pytest.mark.parametrize("length, missing_y, extension, reason", [
+    (98, None, False, "98 m profile is too short for two full gradient windows of 50 m each (100 m needed)"),
+    (100, None, False, None),  # Exact fit alone does not give a local minimum.
+    (98, None, True, None),    # Two more metres above the step 02 line.
+    (98, 440, False, "heights are missing"),
+    (100, 480, False, "heights are missing"),
+    (100, 380, False, "heights are missing"),
+])
+def test_profile_window_limit(project, capsys, length, missing_y, extension, reason):
+    p = project("b", cell=2.)
+    x, y = local_grid(p)
+    write_valley_lines(p, [LineString([(0, 480), (0, 480 - length)])])
+    write_ridge_lines(p, [])
+    write_flow(p, np.where(x == 0, np.maximum(4, 50 * (484 - y)), 4) if extension else 4)
+    if missing_y is not None:
+        write_raster(p, p.path_of.work_dem, np.where((x == 0) & (y == missing_y), np.nan, p.surface.z))
+    assert run_it(p, "find_keypoints") == 3
+    valley, = _report(p)["valleys"]
+    output = capsys.readouterr().out
+    assert not valley["A"]
+    assert valley["valley_head_extension_m"] == (2 if extension else 0)
+    if reason:
+        assert reason in valley["A_window_limit"] and reason in output
+        assert reason in valley["no_candidate_reason"]
+    else:
+        assert "A_window_limit" not in valley
+    assert ("too short" in output) == (length == 98 and not extension and missing_y is None)
+
+
+@pytest.mark.parametrize("length, step, missing, reason", [
+    (3, 2, False, "3 m profile is too short for two full gradient windows of 50 m each"),
+    (3, 2, True, "too little elevation data"),
+    (160, 100, False, "too little elevation data"),
+])
+def test_two_profile_samples(project, length, step, missing, reason):
+    p = project("b", config={"keypoint.profile_step_m": step})
+    write_valley_lines(p, [LineString([(0, 480), (0, 480 - length)])])
+    write_ridge_lines(p, [])
+    write_flow(p, 1.)
+    if missing:
+        x, y = local_grid(p)
+        write_raster(p, p.path_of.work_dem, np.where((x == 0) & (y == 480), np.nan, p.surface.z))
+    assert run_it(p, "find_keypoints", "--quiet") == 3
+    valley, = _report(p)["valleys"]
+    assert reason in valley["A_window_limit"]
+    assert valley["A_window_limit"] == valley["no_candidate_reason"]
+    assert not valley["candidates"]
+
+
+def test_gradient_windows_need_a_sampled_station(project, capsys):
+    p = project("b", config={"keypoint.profile_step_m": 4., "keypoint.gradient_window_m": 90.})
+    write_valley_lines(p, [LineString([(0, 480), (0, 299)])])
+    write_ridge_lines(p, [])
+    write_flow(p, 1.)
+    # The 45 equal intervals put no station between 90 and 91 m.
+    assert run_it(p, "find_keypoints") == 3
+    valley, = _report(p)["valleys"]
+    reason = "the 181 m profile has no sampled point with 90 m on each side"
+    assert valley["A_window_limit"] == reason
+    assert reason in valley["no_candidate_reason"] and reason in capsys.readouterr().out
+    assert "too short" not in valley["no_candidate_reason"]
+    # On the same line 60 intervals give a station at 90.5 m.
+    write_config(p, {"keypoint.profile_step_m": 3.})
+    assert run_it(p, "find_keypoints", "--quiet") == 3
+    assert "A_window_limit" not in _report(p)["valleys"][0]
+
+
+def test_contributing_area_uses_only_the_routed_cell():
+    f = k.synthetic_surface("b", cell=2.)
+    flow = k.Surface(np.full_like(f.z, 50000.), f.transform, f.crs)
+    flow.z[3, 4] = 12340.
+    centre = f.transform @ (4.5, 3.5)
+    # Even off the centre there is no interpolation and no second conversion from cells to m².
+    point = shapely.Point(centre[0] + .8, centre[1])
+    assert kc.contributing_area_m2(f, flow, {centre}, point) == 12340.
+    assert kc.contributing_area_m2(f, flow, set(), point) is None
+    for col, row in [(4.5, 3), (4.5, 3.5), (0, 3), (-1, 3), (4, f.z.shape[0])]:
+        xy = f.transform @ (col + .5, row + .5)
+        assert kc.contributing_area_m2(f, flow, {xy, centre}, shapely.Point(xy)) is None
+    for bad in (np.nan, np.inf, 0., -1., 1., 1e9):
+        flow.z[3, 4] = bad
+        assert kc.contributing_area_m2(f, flow, {centre}, point) is None
+    flow.z[3, 4], flow.z[2, 5] = 12340., np.nan
+    assert kc.contributing_area_m2(f, flow, {centre}, point) is None
+
+
+def test_area_survives_millimetre_rounding_of_the_routed_line(project):
+    p = project("a", cell=2.)
+    tr = p.surface.transform
+    tr = tr @ tr.translation(.0002, -.00015)
+    p.surface = k.Surface(p.surface.z, tr, p.crs)
+    p.surface.write_grid(p.path_of.work_dem)
+    line = LineString([tr @ (120.5, i + .5) for i in range(10, 241)])
+    write_valley_lines(p, [line], local=False)
+    write_ridge_lines(p, [])
+    flow = write_flow(p, _flow_a)
+    assert run_it(p, "find_keypoints", "--quiet") == 3
+    point = _report(p)["valleys"][0]["A"][0]
+    assert point["contributing_area_m2"] == pytest.approx(flow.z[10 + int(point["s_m"] / 2), 120], abs=.0001)
+
+
 def test_window_check_remeasures_significance_and_skips_unusable_breaks():
     p = dict(L=50., noise_sigmas=3., r_max=.85)
     sz = _long_profile(lambda s: np.where(s < 120, .08, np.where(s < 320, .03, .005)))
@@ -390,6 +491,7 @@ def test_window_check_keeps_valleys_without_an_exception(project):
     first, second = _report(p)["valleys"]
     assert [r["s_m"] for r in first["A_windows"]] == [120., 120.]
     assert "A_windows" not in second
+    assert "A_window_limit" not in second
 
 
 def _steepest(sz):
@@ -525,6 +627,10 @@ def test_trunk_keypoint_at_the_confluence(project):
     assert "at a confluence (T-19)" in a1["remark"]
     v = next(o for o in _report(p)["valleys"] if o["valley_id"] == trunk)
     assert len(v["segments"]) >= 2 and v["confluences"]
+    flow = k.Surface.open_raster(p.path_of.flow_raster)
+    cell = tuple(np.rint(flow.pixel(a1["geometry"].x, a1["geometry"].y)).astype(int))
+    assert v["A"][0]["contributing_area_m2"] == flow.z[cell]
+    assert "contributing_area_m2" not in a1  # The layer schema stays unchanged.
 
 
 def test_mouth_flag(project):

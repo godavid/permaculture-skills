@@ -11,8 +11,8 @@ threshold for a keypoint, so every candidate comes with its measured numbers and
 (`confluence`, T-19; `at_mouth`; `on_workable_area`; `in_excluded_strip`).
 `decisions.without_keypoint` lists the valleys that get no keypoint of their own.
 
-Input: `R/work-dem.tif`, `R/flow-accumulation.tif` (for guide points and for extending the profile
-up to the valley head); `K/landform.gpkg` (`valley_main_lines`, `valley_confluences`: the profile
+Input: `R/work-dem.tif`, `R/flow-accumulation.tif` (for contributing areas, guide points and the
+extension to the valley head); `K/landform.gpkg` (`valley_main_lines`, `valley_confluences`: the profile
 and the confluences; if missing, they are built from the segments of `valley_lines`;
 `valley_lines`: used to find the nose of a contour; `ridge_lines`; `catchments`, `workable_area`
 and `excluded_areas` are optional, the last one serves the `in_excluded_strip` flag through its
@@ -292,7 +292,7 @@ def cross_section(f, line, step, flow_acc=None, min_acc=math.inf):
     With `flow_acc`, the upper end of the line is extended to the valley head by
     `trace_valley_head`. Returns dict(s, x, y, z, gradient, line, extension_m) over the samples
     with a finite elevation; gradient is a ratio (positive downhill), smoothed with a moving
-    average. None if there are fewer than 3 finite samples.
+    average. With fewer than 3 finite samples, keep the stations but return no gradient.
     """
     m = k.sampling_step(f, line, step)
     if np.isfinite(m["z"][-1]) and np.isfinite(m["z"][0]) and m["z"][-1] > m["z"][0]:
@@ -308,24 +308,30 @@ def cross_section(f, line, step, flow_acc=None, min_acc=math.inf):
             line = new
     m = k.sampling_step(f, line, step)
     reason = np.isfinite(m["z"])
-    if reason.sum() < 3:
-        return None
     s, z = m["s"][reason], m["z"][reason]
-    step_map = float(np.median(np.diff(s)))
-    win = max(int(round(SMOOTHING_M / step_map)), 1)
-    gradient = k._moving_mean(np.gradient(-z, s), win)
+    gradient = None
+    if len(s) >= 3:
+        step_map = float(np.median(np.diff(s)))
+        win = max(int(round(SMOOTHING_M / step_map)), 1)
+        gradient = k._moving_mean(np.gradient(-z, s), win)
     return {"s": s, "x": m["x"][reason], "y": m["y"][reason], "z": z, "gradient": gradient, "line": line,
-            "extension_m": extension, "internal_gap": bool((np.diff(np.flatnonzero(reason)) > 1).any())}
+            "extension_m": extension, "missing_heights": not reason.all(),
+            "internal_gap": bool((np.diff(np.flatnonzero(reason)) > 1).any())}
 
 
 def z_s(sz, s):
     return float(np.interp(s, sz["s"], sz["z"]))
 
 
+def _full_windows(sz, s, L):
+    """Both windows fit at the given station or array of stations."""
+    return (s - L >= sz["s"][0] - 1e-9) & (s + L <= sz["s"][-1] + 1e-9)
+
+
 def window_gradients(sz, s, L):
     """Gradient of the length L above and below the point (ratios), and r = below / above.
     NaN if a window is truncated."""
-    if s - L < sz["s"][0] - 1e-9 or s + L > sz["s"][-1] + 1e-9:
+    if not _full_windows(sz, s, L):
         return math.nan, math.nan, math.nan
     above = (z_s(sz, s - L) - z_s(sz, s)) / L
     below_down = (z_s(sz, s) - z_s(sz, s + L)) / L
@@ -712,6 +718,30 @@ def _mouth_s(sz, boundary):
     return s_boundary if s_boundary < s_finish - 1e-9 else s_finish
 
 
+def contributing_area_m2(f, flow_acc, routed_centres, point):
+    """Step 02 stores m², including the cell itself. Only use a cell on this routed line."""
+    if (flow_acc is None or flow_acc.z.shape != f.z.shape or flow_acc.transform != f.transform
+            or flow_acc.crs != f.crs):
+        return None
+    row, col = f.pixel(point.x, point.y)
+    r, c = round(float(row)), round(float(col))
+    h, w = f.z.shape
+    # write_gpkg rounds each coordinate to a millimetre. Do not guess which cell
+    # owns a point if rounding can put it on the other side of a cell boundary.
+    if not (0 < r < h - 1 and 0 < c < w - 1) or max(abs(row - r), abs(col - c)) >= .5 - .0005 / f.cell:
+        return None
+    centre = f.transform @ (c + .5, r + .5)
+    if centre not in routed_centres and tuple(np.round(centre, 3)) not in routed_centres:
+        return None
+    # The router treats the rim and cells next to missing heights as outlets.
+    neighbours = np.s_[r-1:r+2, c-1:c+2]
+    if not np.isfinite(f.z[neighbours]).all() or not np.isfinite(flow_acc.z[neighbours]).all():
+        return None
+    area = float(flow_acc.z[r, c])
+    # Step 02 writes float32. A drainage area covers at least its own cell.
+    return area if np.float32(f.cell**2) <= area <= np.float32(f.z.size * f.cell**2) else None
+
+
 def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, boundary, flow_acc=None,
                     valleys=(), confluences=(), lower_end="outlet", workable=None, excluded_strip=None,
                     excluded_decision=frozenset()):
@@ -719,8 +749,19 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
     excluded_decision: candidate ids from `decisions.keypoint_in_excluded_area`."""
     sz = cross_section(f, line, p["step"], flow_acc, p["valley_head_acc"])
     summary_data = {"valley_id": vid, "length_m": line.length, "candidates": [], "remark": []}
-    if sz is None:
-        summary_data["no_candidate_reason"] = "too little elevation data along the valley line"
+    if not sz["missing_heights"]:
+        # Two measured ends establish length even when there are too few samples for a gradient.
+        span = float(sz["s"][-1] - sz["s"][0])
+        if span < 2 * p["L"] - 2e-9:  # window_gradients allows 1e-9 m at either end.
+            summary_data["A_window_limit"] = (
+                f"the {span:g} m profile is too short for two full gradient windows "
+                f"of {p['L']:g} m each ({2 * p['L']:g} m needed)")
+        elif sz["gradient"] is not None and not _full_windows(sz, sz["s"], p["L"]).any():
+            summary_data["A_window_limit"] = (
+                f"the {span:g} m profile has no sampled point with {p['L']:g} m on each side")
+    if sz["gradient"] is None:
+        summary_data.setdefault("A_window_limit", "too little elevation data along the valley line")
+        summary_data["no_candidate_reason"] = summary_data["A_window_limit"]
         summary_data["valley_head_inside_boundary"] = None
         return [], [], [], summary_data
     main = Point(sz["x"][0], sz["y"][0])
@@ -825,8 +866,10 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
             r["remark"] = "; ".join(x for x in (r["remark"], "lies above C (inflection)")
                                         if x)
     b_z = [v["z_m"] for v in b_h.values() if v is not None]
-    # A decision about a named candidate cannot be carried to a different ranking.
     profile_breaks = [r for r in records_list if r["type_name"] == "A"]
+    if not profile_breaks and sz["missing_heights"]:
+        summary_data["A_window_limit"] = "heights are missing along the valley profile"
+    # A decision about a named candidate cannot be carried to a different ranking.
     exception = any(r["id"] in excluded_decision for r in profile_breaks)
     if not exception and any(r["significant"] and r["on_workable_area"] and not r["at_mouth"]
                              for r in profile_breaks):
@@ -835,6 +878,9 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
                                     lower_end, workable, p, excluded_strip)
             return flags["on_workable_area"] and not flags["at_mouth"]
         summary_data["A_windows"] = check_windows(sz, s_c, p, usable)
+    # Step 02 writes a vertex at each routed cell centre. The uphill extension is a
+    # heuristic trace and may cross to a different flow path.
+    routed_centres = set(line.coords)
     summary_data.update({
         "C": {"s_m": s_c, "z_m": z_s(sz, s_c), "gradient_pct": 100 * float(sz["gradient"][ic]),
               **_xy(sz, s_c)},
@@ -844,8 +890,10 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
                "gradient_above_pct": r["gradient_above_pct"],
                "gradient_below_pct": r["gradient_below_pct"],
                "confluence": r["confluence"], "at_mouth": r["at_mouth"],
-               "on_workable_area": r["on_workable_area"], "in_excluded_strip": r["in_excluded_strip"]}
-              for r in records_list if r["type_name"] == "A"],
+               "on_workable_area": r["on_workable_area"], "in_excluded_strip": r["in_excluded_strip"],
+               "contributing_area_m2": (contributing_area_m2(f, flow_acc, routed_centres, pt)
+                                        if not r["at_mouth"] and r["s_m"] >= sz["extension_m"] else None)}
+              for r, pt in zip(records_list, points) if r["type_name"] == "A"],
         "B_per_contour_interval": {k.number(h, 1): v for h, v in b_h.items()},
         "B_range_m": (max(b_z) - min(b_z)) if b_z else math.nan,
         "R_shoulder_crossing_per_contour_interval": {k.number(h, 1): v for h, v in b_shoulder_h.items()},
@@ -855,8 +903,8 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
         "candidates": [r["id"] for r in records_list],
     })
     if not a1 and not br:
-        summary_data["no_candidate_reason"] = ("no A candidate (local minimum with r < 1 below C) and no B "
-                                   "candidate (strip with R_ridge ≥ 1)")
+        reason = summary_data.get("A_window_limit", "no local minimum with r < 1 below C")
+        summary_data["no_candidate_reason"] = f"no A candidate ({reason}) and no B candidate (strip with R_ridge ≥ 1)"
     return records_list, points, cross_section_rows, summary_data
 
 
@@ -1264,6 +1312,8 @@ def main(argv=None):
                       + (f"\n           {r['remark']}" if r["remark"] else ""))
             if "no_candidate_reason" in o:
                 print(f"  no candidate: {o['no_candidate_reason']}")
+            elif "A_window_limit" in o:
+                print(f"  no A candidate: {o['A_window_limit']}")
         for r, d in zip(guide_pt_recs, guide_pt_data.get("points", [])):
             print(f"{r['id']} ({r['method']}): z = {k.number(r['z_m'], 2)} m, entering flow "
                   f"{k.number(r['entering_flow_acc_m2'], 0)} m², "
