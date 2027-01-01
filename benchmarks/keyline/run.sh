@@ -10,6 +10,7 @@ OUT="${1:-$(mktemp -d)/benchmark}"
 [[ -e "$OUT" ]] && { echo "Error: $OUT exists. Choose a new folder." >&2; exit 1; }
 
 uv run --quiet --no-project --python 3.12 python -B "$HERE/test_reference.py"
+uv run --quiet --no-project --python 3.12 python -B "$HERE/test_compare.py"
 uv run --quiet --no-project --python 3.12 --with "$PACKAGES" python -B "$HERE/test_controls.py"
 uv run --quiet --no-project --python 3.12 \
   --with "$PACKAGES" \
