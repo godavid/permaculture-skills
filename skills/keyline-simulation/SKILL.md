@@ -66,6 +66,17 @@ longest available pieces first and trims only those selected. Check the shortest
 of infiltration and the flow off the site. Fewer pieces may concentrate the work in one place.
 Neither comparison gives a driving or ripping route.
 
+When the soil or the storm is uncertain, run every plan over the chosen soil and its two neighbours, moist and wet,
+with and without faster infiltration:
+
+```bash
+bash <skill>/scripts/run.sh rain_matrix keyline-plan --soil loam --rain 40 60 --minutes 60 --out rain-matrix
+```
+
+It writes one table of cases and, per plan, the smallest and the largest gain. It names no winner, and neither should
+you: a plan can lead in every case only because its rows lie differently on the model's cells. Read
+[references/rain-matrix.md](references/rain-matrix.md) before you explain the table.
+
 Report any change of sign and any difference with both effects off. When `rain.md` lists new flow
 along a ripped strip, identify the plan and soil state and ask where that water goes. A smaller peak
 at the field outlet does not settle whether the receiving ground can take the flow.
