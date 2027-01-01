@@ -280,7 +280,8 @@ reads it, with code 1 and the file named: copy the run folder again, or run the 
   plough passes and for the ripped rows of a subsoiling plan are cut there; tree rows are exported whole unless
   `--cut-rows`, and nobody may rip along a row inside a stretch.
 - Exit codes here differ from the table at the top: 0 done; 1 the input cannot be read or used, or the output
-  cannot be written; 2 there is no plan to use. A misspelt option also ends with code 2.
+  cannot be written; 2 there is no plan to use. A misspelt option also ends with code 2, and so does an option
+  value of the wrong kind where the option takes a number (`measure_level --tolerance abc` or `--step abc`).
 
 ### `plan_io`: the row numbers
 
@@ -346,13 +347,14 @@ should order from the list.
 
 It writes `<name>-planting.html`: one sheet per page with the boundary, the rows with their row number at both
 ends, a ring at tree 1 of each row, the tree positions, the do-not-rip stretches, a north arrow, a scale bar and
-a legend. Printed at 100 % ("actual size", not "fit to page"), 1 m on the ground is 1000/N mm on paper; the user
+a legend. When the plan has plough passes, every sheet also shows them as thin broken lines with `P` and the pass
+number at both ends (P12 is `PASS012` of `export_guidance`). Printed at 100 % ("actual size", not "fit to page"), 1 m on the ground is 1000/N mm on paper; the user
 measures the scale bar with a ruler first. Without `--scale` the largest standard scale that fits one sheet is
 used. A given `--scale N` is kept, and a plan that does not fit is split into numbered, overlapping sheets.
 `--paper` is `A4` to `A0` (default `A3`, landscape; `--portrait` turns it). When `<name>-species.csv` is in the
 result folder, or in the folder given with `--species`, every species gets its own black-and-white mark;
-`<name>-planting-list.csv` adds the names to the legend. Without the species file the trees are plain dots, so
-run `assign_species` first. A subsoiling plan comes out as a "Ripping plan": its rows are labelled as ripped
+`<name>-planting-list.csv` adds the names to the legend. Without the species file in the result folder the trees
+are plain dots, so run `assign_species` first; a `--species` folder without the file is an error. A subsoiling plan comes out as a "Ripping plan": its rows are labelled as ripped
 lines, the do-not-rip stretches say to lift the plough, and there are no trees and no species legend (species
 files are not read).
 
@@ -360,7 +362,8 @@ files are not read).
 bash <skill>/scripts/run.sh draw_planting keyline-plan --scale 500 --paper A3
 ```
 
-Exit codes: 0 done. 1: an unreadable folder or species file, species positions of another drawing, a wrong
+Exit codes: 0 done. 1: an unreadable folder or species file, a `--species` folder without the species file, species positions of
+another drawing, a wrong
 `--scale` or `--paper`, a scale that needs more than 1000 sheets, a legend that does not fit beside the map (the
 message names the papers and orientations that hold it, or says that none does), or a drawing that cannot be
 written. 2: no plan to use, for example a failed plan without `--draft`; with it the sheets are marked DRAFT.
@@ -395,7 +398,9 @@ every `--step` metres (default 2) and at the end of each row, and writes `<name>
 `guidelines.contour_tol_m`, or `--tolerance`. An `offset` row is not level by design: its departure from its own
 median height is context only, so its `within_tol_share` is empty. `--dem` measures another raster instead: heights
 in metres, in the plan's projection, on any grid. With `bundle.straightness_m` above 0 no contour is intended, and
-the report says so. The 0.05 m default tolerance is an inference (M-E12 in [rules.md](rules.md)). The report is
+the report says so. Where the plan has a skew, a guide row is compared on the skewed surface. The skew is the one
+the plan was drawn with, `skew_pct` of the plan in `result/plan.json`: the planner does not write the skew of its
+own `<family>-graded` plan into that plan's configuration file. The 0.05 m default tolerance is an inference (M-E12 in [rules.md](rules.md)). The report is
 informational: a row beyond the tolerance changes no verdict. A height in the model is not a level in the field, so
 levels are still checked on site.
 
@@ -404,9 +409,10 @@ bash <skill>/scripts/run.sh measure_level keyline-plan --tolerance 0.05
 ```
 
 Exit codes: 0 done, also when rows exceed the tolerance. 1: an unreadable folder, plan or raster, a raster in
-another or no projection or not in metres, a guide row without a level, no valley distance for a skewed plan, or
-an output that cannot be written. 2: no plan to use. A plan that failed its checks is
-read and marked DRAFT; `--draft` changes nothing.
+another or no projection or not in metres, a guide row without a level, no valley distance for a skewed plan, a
+`--step` that is not above 0 or a `--tolerance` below 0, or an output that cannot be written. 2: no plan to use;
+also a `--tolerance` or `--step` that is not a number. A plan that failed its checks is read and marked DRAFT;
+`--draft` changes nothing.
 
 ## Known limits
 
