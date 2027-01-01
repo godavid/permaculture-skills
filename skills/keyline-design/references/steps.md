@@ -199,6 +199,10 @@ Options: `--guidelines` (start lines only, step 04), `--field <csv>`.
 - Writes `K/stakeout.gpkg` (`stake_points`, `baselines`, `field_deviations`), `K/stakeout-stake_points.csv`
   (`line_id,seq_no,x,y,z_plan_m`) and `K/report/09-stakeout.json`. It stakes the decided start lines and the
   `k = 0` row of each bundle or block.
+- For bundles check `row_clearance` in the report before using a string between stakes. The check joins only
+  rows with their own stakes. All other selected rows keep their planned curves. Where this leaves too
+  little room, follow the curves and check the affected spans with `check_stake_spans`. A successful
+  stake-out checks the points. It does not approve a straight path between them.
 - Field check: copy the issued CSV first. Return the measured stakes as `line_id,seq_no,z_measured,x,y`, with
   `x,y` as issued. The median offset from the DEM is removed; larger deviations than
   `stakeout.dem_deviation_flag_m` are flagged.

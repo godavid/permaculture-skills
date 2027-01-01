@@ -19,11 +19,17 @@ def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
                    LineString([(-.5, 176), (.5, 176)])], mode="bundle", k=[0, 1])
     write_guide_line(p, 100.)
     assert run_it(p, "stake_out") == 0
+    issued = json.loads((p.path_of.report_dir / "09-stakeout.json").read_text())
+    assert any("1 row pair below the minimum gap" in text for text in issued["remarks"])
+    assert issued["config"]["pattern.row_spacing_m"]["value"] == 25.
     before = p.path_of.stakeout_csv.read_bytes()
     target = tmp_path / "spans.json"
     spans.main(["--config", str(p.config), "--tolerance", ".1", "--target", str(target)])
     result = json.loads(target.read_bytes())["trials"]
     original = result["original"]["row_clearance"]
+    # The step 09 writer rounds metric fields to four decimal places.
+    detail, = original["conflicts"]
+    assert issued["row_clearance"] == dict(original, conflicts=[dict(detail, planned_m=round(detail["planned_m"], 4))])
     assert (original["rows"], original["staked_rows"]) == (2, 1)
     pair, = original["conflicts"]
     assert pair["a"] == "A-k-0" and pair["b"] == "A-k-1"
@@ -52,6 +58,7 @@ def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
 def test_guidelines_are_not_tree_rows(project):
     p = b_project(project, cell=2.)
     assert run_it(p, "stake_out", "--guidelines") == 0
+    assert "row_clearance" not in json.loads((p.path_of.report_dir / "04-stakeout.json").read_text())
     result = spans.verification(p.config, False, .1)
     assert all("row_clearance" not in trial for trial in result["trials"].values())
 
@@ -68,3 +75,6 @@ def test_row_on_a_guideline_keeps_its_planned_curve(project):
     result = spans.verification(p.config, True, .1)
     gap = result["trials"]["original"]["row_clearance"]
     assert gap == {"rows": 2, "staked_rows": 0, "conflicts": []}
+    issued = json.loads((p.path_of.report_dir / "09-stakeout.json").read_text())
+    assert gap == issued["row_clearance"]
+    assert any("No row has its own stakes" in text for text in issued["remarks"])
