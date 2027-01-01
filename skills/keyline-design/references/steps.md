@@ -460,6 +460,22 @@ another drawing, a wrong
 message names the papers and orientations that hold it, or says that none does), or a drawing that cannot be
 written. 2: no plan to use, for example a failed plan without `--draft`; with it the sheets are marked DRAFT.
 
+### `area_table`: how the plan divides the land
+
+It splits the workable land into tree strips, alleys, headlands and land that no row reaches, prints the table and
+writes `<name>-area-table.csv` (`part,area_m2,area_ha`). `--strip-width` is the full width, in metres, of the ground
+that one tree row takes out of mowing, grazing or cropping, both sides of the row together. The plan does not hold it,
+so it is required: ask the user. A `row_setback_m` counts to one side only, so the strip is at least twice as wide. Every piece of ground counts once: headlands first, then tree strips, then alleys (the rest within half a row
+spacing beside a row). Ground beyond the end of a row that is no headland counts as not reached. The four parts add up to the workable land. Excluded land is listed apart, by its reason. The areas
+are flat map areas. **The table is not proof of eligibility for any grant**: a scheme has its own definitions.
+
+```bash
+bash <skill>/scripts/run.sh area_table keyline-plan --strip-width 4
+```
+
+Exit codes: 0 done. 1: the folder, a layer or the strip width cannot be used, no workable land is left, a subsoiling
+plan (it has no tree strips), or the table cannot be written. 2: no plan to use, for example a failed plan without `--draft`, or no strip width.
+
 ### `terrain_accuracy`: what the terrain model can resolve
 
 It takes the vertical accuracy of the terrain model as a standard error (RMSE) in metres, with its source, and

@@ -85,6 +85,7 @@ command on the run folder; options, files and exit codes: [references/steps.md](
 | Lines for a tractor with auto-steer | `export_guidance` | Not tested on a real display: try two rows and check one line on the ground first. Read [references/guidance-export.md](references/guidance-export.md) before you answer questions; it also links the third-party GPL QGIS plugin that writes vendor formats, which this skill does not. Plough passes and the ripped rows of a subsoiling plan are cut at do-not-rip stretches; tree rows are exported whole unless `--cut-rows`: nobody may rip along a row inside a stretch |
 | To say which species goes where, and a list for the nursery | `assign_species` | The tool counts what the user chose. Make no claim that a species suits the site. If the planting takes several seasons, ask which rows come in which year: each year then gets its own list |
 | A printed drawing for the planting crew, or of the ripping lines of a subsoiling plan | `draw_planting` | Print at 100 % and measure the scale bar first |
+| To know how much land the rows take, for a budget or a grant | `area_table` | Ask how wide a strip each tree row takes out of use, both sides together; never guess it. Not for a subsoiling plan. The table is not proof of eligibility for any grant |
 | To know what the terrain model can resolve | `terrain_accuracy` | Ask for the vertical accuracy and where the figure comes from; never invent one. Informational |
 | To see how level the drawn rows are | `measure_level` | Informational; levels are still checked on site |
 
