@@ -33,6 +33,13 @@ ripped strips of every plan and have at most 60,000 cells inside the field. All 
 selected before the storm runs.
 Mention any change recorded in `rain.md`. A small difference can depend on the grid.
 
+Keep the whole design folder together. The comparison checks the rows, passes and no-rip areas
+against the measured files listed in `result/plan.json`. For exclusions it checks the number of
+layers against the list of areas kept clear. Older runs without checksums still need
+the no-rip layer if they report risky length, including older separate lengths for steep and
+valley-bound stretches. If the original planner did not make this layer, draw the plans again.
+Otherwise restore the measured files before comparing rain.
+
 Compare the gain over untreated land with the gain per kilometre actually ripped. A longer treatment can gain more
 water in total but less per kilometre. To check what depends on the assumed infiltration rate, add `--sensitivity`.
 This runs three times as many cases. It repeats both soil states with the slot alone (no faster infiltration), then
