@@ -80,6 +80,22 @@ def test_flat_trough_has_one_middle_and_separate_lows_survive():
     assert row_lows(data, two, 12, 2.2, 1).chainage_m.tolist() == pytest.approx([13, 21])
 
 
+@pytest.mark.parametrize("step, minimum, end", [(2., .3, 28), (7., .3809, 28), (1.7, .3, 12)])
+def test_asymmetric_flat_bottom_can_qualify_away_from_the_middle(step, minimum, end):
+    dem = terrain(lambda x, y: .004 * np.maximum(-5 - x, 0) + .01 * np.maximum(x - 5, 0))
+    line = straight(-28, end)
+    data = rows(line, line.reverse())
+    lows = row_lows(data, dem, 30, step, minimum)
+    assert list(lows.row_id) == ["R0", "R1"]
+    assert lows.geometry.iloc[0].distance(lows.geometry.iloc[1]) < 1e-6
+    assert (lows.left_rise_m >= 15 * minimum / 100 - 1e-9).all()
+    assert (lows.right_rise_m >= 15 * minimum / 100 - 1e-9).all()
+    assert lows.chainage_m.iloc[0] < 28
+    assert row_lows(data, dem, 30, step, .382).empty
+    dem.z[:, 18] = np.nan
+    assert row_lows(data, dem, 30, step, minimum).empty
+
+
 def test_ripple_below_minimum_rise_marks_one_low_in_either_direction():
     dem = terrain(lambda x, y: np.where(abs(x) <= 1, .005 * (1 - abs(x)), .04 * (abs(x) - 1)))
     line = straight(-18, 20)

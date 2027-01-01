@@ -3,11 +3,47 @@ import math
 
 import geopandas as gpd
 import numpy as np
+from scipy.optimize import brentq
 from scipy.signal import find_peaks
 from shapely.geometry import Point
 
 import common as k
 from check_ridge_flow import cross_section
+
+
+def _stations(s, a, b, half, finite, xy, surface):
+    """Prefer the centre of a flat bottom. If it fails, try the strongest two-sided rise."""
+    mid = (s[a] + s[b]) / 2
+    yield mid
+    if a == b or s[b] - s[a] >= 2 * half:
+        return
+    lo, hi = max(s[a], half), min(s[b], s[-1] - half)
+    if hi < lo:
+        return
+    # Each end of the window moves monotonically in height between successive
+    # extrema or grid crossings. The smaller height can peak at a cut or where
+    # the two heights agree, even if that station is between samples.
+    cuts = np.unique(np.clip(np.r_[s - half, s + half], lo, hi))
+
+    def heights(t):
+        return surface.z_xy(*xy(t).T)
+
+    def difference(t):
+        left, right = heights([t - half, t + half])
+        return left - right
+
+    delta = heights(cuts - half) - heights(cuts + half)
+    extra = []
+    for i in np.flatnonzero(delta[:-1] * delta[1:] < 0):
+        first, last = s.searchsorted([cuts[i] - half, cuts[i + 1] + half])
+        if finite[first:last].all():
+            extra.append(brentq(difference, cuts[i], cuts[i + 1]))
+    at = np.r_[cuts, extra]
+    lower = np.minimum(heights(at - half), heights(at + half))
+    x, y = xy(at).T
+    for i in np.lexsort((y, x, abs(at - mid).round(9), -lower.round(9))):
+        if np.isfinite(lower[i]):
+            yield at[i]
 
 
 def row_lows(rows, surface, window_m, step_m, min_pct):
@@ -54,18 +90,20 @@ def row_lows(rows, surface, window_m, step_m, min_pct):
         _, peaks = find_peaks(np.where(finite, -z.round(9), -np.inf), plateau_size=1)
         previous = None
         for a, b in zip(peaks["left_edges"], peaks["right_edges"]):
-            at = (s[a] + s[b]) / 2
-            if at < half - 1e-9 or at > s[-1] - half + 1e-9:
-                continue
-            lo, hi = s.searchsorted([at - half, at + half])
-            if not finite[lo:hi].all():
-                continue
-            points = xy([at - half, at, at + half])
-            left, bottom, right = surface.z_xy(*points.T)
-            if not np.isfinite([left, bottom, right]).all():
-                continue
-            smaller = min(left, right) - bottom
-            if smaller <= 0 or smaller < rise - 1e-9:
+            for at in _stations(s, a, b, half, finite, xy, surface):
+                if at < half - 1e-9 or at > s[-1] - half + 1e-9:
+                    continue
+                lo, hi = s.searchsorted([at - half, at + half])
+                if not finite[lo:hi].all():
+                    continue
+                points = xy([at - half, at, at + half])
+                left, bottom, right = surface.z_xy(*points.T)
+                if not np.isfinite([left, bottom, right]).all():
+                    continue
+                smaller = min(left, right) - bottom
+                if smaller > 0 and smaller >= rise - 1e-9:
+                    break
+            else:
                 continue
             # Count a second low only across a measurable crest. Keep the deeper point,
             # breaking ties by location so reversing the line gives the same choice.
