@@ -109,3 +109,26 @@ including zero, takes precedence. A grade above the site's limits is never tried
 Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
 means the drawing appears on the map. Only `recommended` identifies the planner's first choice.
 Ripping risk combines steep stretches and stretches leading towards a valley, counting overlap once.
+
+### Find places to check after rain
+
+Open a valley profile on the map page to see the selected keypoint against the measured heights.
+Distances start at the top of that profile. The vertical scale is stretched. Check the change of
+slope on site, especially where valleys meet.
+
+Purple rings on a passing drawing mark dips in a tree row. The working terrain must rise on both
+sides by at least 0.3% on average over half the slope window. At the default 15 m each way, this
+is only 4.5 cm. Height errors alone can cause a signal. Short rows, the ends of rows and gaps in
+the terrain can leave dips undetected. A low point says nothing about how water leaves across the row.
+
+Open the list under the map for distances along each row, measured from its first vertex. The
+`row_lows` layer of the plan GeoPackage holds the same points in the project CRS when any are
+found. `left_rise_m` is the rise towards the start and `right_rise_m` towards the end. These field
+checks leave the red stretches and every machine limit unchanged.
+
+### Compare runs after an update
+
+The bottom of the map shows the first twelve characters of two SHA-256 hashes. The first identifies
+the installed planner scripts at the start of the run. The second identifies the defaults file that
+the planner read. See `planner` in `result/plan.json` for the full hashes and Python, GDAL and package
+versions. To reproduce a run, also keep your inputs, answers, settings and decisions.

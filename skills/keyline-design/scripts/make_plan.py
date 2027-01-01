@@ -41,6 +41,7 @@ from shapely.ops import substring
 import common as k
 import fetch_terrain
 import plan_report
+from plan_version import planner_version
 
 SCRIPTS = Path(__file__).absolute().parent
 DEFAULTS = SCRIPTS.parent / "config" / "keyline-defaults.toml"
@@ -288,7 +289,9 @@ class Project:
 
     def __init__(self, folder):
         self.folder = folder
-        self.config = tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))
+        defaults = DEFAULTS.read_bytes()
+        self.defaults_sha256 = hashlib.sha256(defaults).hexdigest()
+        self.config = tomllib.loads(defaults.decode("utf-8"))
         self.config["decisions"] = {}
         self.reasons = []
         self.warnings = []
@@ -849,6 +852,7 @@ def make(site_file, out, workers, terrain_source="auto"):
     layers, avoided, unused = avoid_layers(site.get("avoid") or [], folder, data, crs, land)
 
     project = Project(out)
+    planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     project.reasons.extend(why)
     for key, value in dict(title=a["name"], crs=crs, dem="data/dem.tif", boundary="data/boundary.gpkg|boundary",
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
@@ -921,8 +925,9 @@ def make(site_file, out, workers, terrain_source="auto"):
                 warnings.append(f"No stake-out table for {plan['title']}: {plan['stakes_error'].splitlines()[-1]}")
     warnings.extend(project.warnings)
     print("5/5 map and files", flush=True)
-    summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
+    summary = dict(name=a["name"], sketch=sketch, planner=planner, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
+                   low_check=dict(window_m=float(k.value(project.config, "metrics.window_m")), min_pct=LEVEL_PCT),
                    limits_changed=any(k.startswith("metrics.") for k in project.fixed),
                    reasons=project.reasons, attempts=attempts(results, plans), plans=plans,
                    recommended=choice, recommendation=text)
