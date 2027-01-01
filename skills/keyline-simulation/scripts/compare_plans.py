@@ -29,6 +29,7 @@ import shapely
 
 import simulate
 from metrics import new_strips
+from plan import sha, title
 
 # Conductivity in cm/h, suction head in cm, effective porosity (Rawls et al. 1983, Table 2).
 SOILS = {
@@ -54,6 +55,9 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
     avoid = folder / "data" / "avoid.gpkg"
     if avoid.exists():
         terrain["exclude"] = [f"data/avoid.gpkg|{name}" for name, _ in pyogrio.list_layers(avoid)]
+    if "avoided" in plan and (not isinstance(plan["avoided"], list)
+                              or len(plan["avoided"]) != len(terrain.get("exclude", []))):
+        raise ValueError("The number of layers in data/avoid.gpkg differs from result/plan.json. Copy the run again.")
     states = {name: {
         "k_mm_h": k * 10, "suction_mm": round(suction * 10 * porosity * share, 2), "outer_fraction": 0,
         "dt_s": 5, "after_rain_s": 3600, "microrelief_mm": 2, "manning": 0.24, "width_m": 0.4,
@@ -69,13 +73,23 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
         simulate.number(rip_budget_m, "rip_budget_m", .001)
     plans = [{"id": "untreated", "subsoiling": "none"}]
     for p in plan["plans"]:
+        title(p["id"])
         files = f"plans/{p['id']}"
         item = {"id": p["id"], "subsoiling": "tree_row", "rows": f"{files}/pattern.gpkg|rows",
                 "tree_spacing_m": p["tree_spacing_m"]}
         if p["passes_m"]:
             item |= {"subsoiling": "everything", "passes": f"{files}/passes.gpkg|passes"}
-        if (folder / files / "no-rip.gpkg").exists():    # the stretches that the plan says not to rip
+        if (folder / files / "no-rip.gpkg").is_file():    # the stretches that the plan says not to rip
             item["skip"] = f"{files}/no-rip.gpkg|do_not_rip_area"
+        elif any(simulate.number(p.get(key, 0), key) > 0 for key in ("risk_share", "steep_m", "to_valley_m")):
+            raise ValueError(f"{files}/no-rip.gpkg is missing for a plan with risky stretches. Copy the run again.")
+        if "file_sha256" in p:  # Older runs have no list of measured files.
+            checks = p["file_sha256"]
+            if not isinstance(checks, dict):
+                raise ValueError(f"{files}: invalid file_sha256 in result/plan.json.")
+            for key, name in (("rows", "pattern.gpkg"), ("passes", "passes.gpkg"), ("skip", "no-rip.gpkg")):
+                if (key in item) != (name in checks) or (key in item and sha(folder / files / name) != checks[name]):
+                    raise ValueError(f"{files}/{name} differs from result/plan.json. Copy the run again.")
         if rip_budget_m is not None:
             item["rip_budget_m"] = rip_budget_m
         plans.append(item)

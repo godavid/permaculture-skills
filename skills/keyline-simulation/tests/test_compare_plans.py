@@ -38,6 +38,68 @@ def test_task(tmp_path):
     assert "draft" in titles["wide"] and "draft" not in titles["long"]
 
 
+@pytest.mark.parametrize("budget", [None, 10.])
+@pytest.mark.parametrize("risk", [{"risk_share": .001}, {"steep_m": 0., "to_valley_m": 5.},
+                                  {"steep_m": 3., "to_valley_m": 0.}])
+def test_missing_no_rip_area_stops_comparison_even_on_an_older_run(tmp_path, budget, risk):
+    p = dict(id="water", title="Water", ok=True, tree_spacing_m=5, passes_m=None, **risk)
+    path = folder(tmp_path, plans=[p])
+    with pytest.raises(ValueError, match="no-rip.gpkg"):
+        c.task(path, "loam", 30, 60, rip_budget_m=budget)
+    mask = path / "plans/water/no-rip.gpkg"
+    mask.parent.mkdir(parents=True)
+    mask.write_bytes(b"old run")
+    k, _ = c.task(path, "loam", 30, 60, rip_budget_m=budget)
+    assert k["plans"][1]["skip"] == "plans/water/no-rip.gpkg|do_not_rip_area"
+
+
+@pytest.mark.parametrize("file", ["pattern.gpkg", "passes.gpkg", "no-rip.gpkg"])
+def test_check_every_measured_ripping_input_before_the_rain_run(tmp_path, file):
+    files = tmp_path / "plans/long"
+    files.mkdir(parents=True)
+    checks = {}
+    for name in ("pattern.gpkg", "passes.gpkg", "no-rip.gpkg"):
+        (files / name).write_bytes(name.encode())
+        checks[name] = c.sha(files / name)
+    p = dict(id="long", title="Rows", ok=False, tree_spacing_m=5, passes_m=11, file_sha256=checks)
+    path = folder(tmp_path, plans=[p])
+    c.task(path, "loam", 30, 60)
+    (files / file).write_bytes(b"different drawing")
+    with pytest.raises(ValueError, match=file):
+        c.task(path, "loam", 30, 60)
+    (files / file).unlink()
+    with pytest.raises((OSError, ValueError), match=file):
+        c.task(path, "loam", 30, 60)
+
+
+def test_missing_exclusion_layer_cannot_silently_shrink_the_avoid_list(tmp_path):
+    path = folder(tmp_path, avoided=["Road", "Pond"])
+    avoid = path / "data/avoid.gpkg"
+    avoid.parent.mkdir()
+    shape = gpd.GeoDataFrame(geometry=[box(1, 1, 2, 2)], crs="EPSG:32633")
+    for name in ("avoid_1", "avoid_3"):  # An unused input can leave a gap in the layer numbers.
+        with pytest.raises(ValueError, match="avoid.gpkg"):
+            c.task(path, "loam", 30, 60)
+        shape.to_file(avoid, layer=name)
+    k, _ = c.task(path, "loam", 30, 60)
+    assert set(k["terrain"]["exclude"]) == {"data/avoid.gpkg|avoid_1", "data/avoid.gpkg|avoid_3"}
+
+
+def test_a_stray_skip_file_cannot_change_a_measured_plan(tmp_path):
+    files = tmp_path / "plans/long"
+    files.mkdir(parents=True)
+    rows = files / "pattern.gpkg"
+    rows.write_bytes(b"rows")
+    p = dict(id="long", title="Rows", ok=True, tree_spacing_m=5, passes_m=None,
+             risk_share=0., file_sha256={rows.name: c.sha(rows)})
+    path = folder(tmp_path, plans=[p])
+    k, _ = c.task(path, "loam", 30, 60)
+    assert "skip" not in k["plans"][1]
+    (files / "no-rip.gpkg").write_bytes(b"from another drawing")
+    with pytest.raises(ValueError, match="no-rip.gpkg"):
+        c.task(path, "loam", 30, 60)
+
+
 def test_sketch_is_refused(tmp_path):
     with pytest.raises(ValueError, match="sketch"):
         c.task(folder(tmp_path, sketch=True, plans=[]), "loam", 30, 60)
