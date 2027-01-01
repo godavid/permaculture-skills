@@ -44,3 +44,48 @@ def test_sketch_is_refused(tmp_path):
 def test_soils_get_tighter_with_clay():
     k = [c.SOILS[s][0] for s in ("sand", "loamy-sand", "sandy-loam", "loam", "clay-loam", "clay")]
     assert k == sorted(k, reverse=True)
+
+
+def test_gain_per_km_uses_the_simulated_rip_length():
+    def plan(name, length, soaked):
+        base = dict(subsoiling_m=length, infiltration_m3=soaked, outflow_m3=0.,
+                    lower_quarter_mm=0., cv=0., peak_l_s=0.)
+        return dict(id=name, cases={"moist.storm": base, "wet.storm": dict(base, infiltration_m3=0.)})
+
+    outcome = dict(area_m2=1000, cell_m=1,
+                   plans=[plan("untreated", 0, 40), plan("short", 500, 43),
+                          plan("long", 2000, 38), plan("none", 0, 40)])
+    text = c.table(outcome, {"short": "Short", "long": "Long", "none": "All skipped"}, "loam", 40, 60)
+    assert "| 500 m | +6.00 m³/km |" in text
+    assert "| 2,000 m | -1.00 m³/km |" in text
+    assert "| 0 m | – |" in text
+    assert "inf%" not in text and "nan" not in text.lower()
+    assert "| All skipped | 0.0 mm | +0.0 m³ |" in text
+    assert "Slot alone" not in text
+
+
+def test_controls_keep_soil_and_rain_fixed(tmp_path):
+    path = folder(tmp_path)
+    normal, _ = c.task(path, "loam", 40, 60)
+    controls, _ = c.task(path, "loam", 40, 60, sensitivity=True)
+    assert {**controls, "states": normal["states"]} == normal
+    assert set(normal["states"]) == {"moist", "wet"}
+    for name, soil in normal["states"].items():
+        assert controls["states"][name] == soil
+        assert controls["states"][name + "-slot"] == dict(soil, multiplier=1)
+        assert controls["states"][name + "-none"] == dict(soil, multiplier=1, cross_section_m2=0, conducts=False)
+
+
+def test_gain_uses_matching_control_for_each_soil_and_effect():
+    def plan(name, shift):
+        cases = {}
+        for i, state in enumerate(c.EMPTY_PORES, 1):
+            for effect, base, delta in [("", 10, 2), ("-slot", 11, -1), ("-none", 12, 0)]:
+                cases[state + effect + ".storm"] = dict(infiltration_m3=base + delta * shift * i,
+                    subsoiling_m=shift * 250, outflow_m3=0, lower_quarter_mm=0, cv=0, peak_l_s=0)
+        return dict(id=name, cases=cases)
+
+    result = dict(area_m2=1000, cell_m=1, plans=[plan("untreated", 0), plan("one", 1)])
+    text = c.table(result, {"one": "Rows"}, "loam", 40, 60)
+    assert "| Rows | +2.000 m³ | -1.000 m³ | +0.000 m³ |" in text
+    assert "| Rows | +4.000 m³ | -2.000 m³ | +0.000 m³ |" in text
