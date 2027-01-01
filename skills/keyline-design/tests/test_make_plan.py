@@ -129,6 +129,15 @@ def test_best_uses_risk_within_the_length_band(risk, length, other_risk, winner)
         assert m.recommend(plans)[0] == winner
 
 
+def test_risk_limit_is_clear_even_when_rounding_would_hide_a_breach():
+    reasons = []
+    longest = trial("long", 1000, 0.2504)
+    fitted = trial("long-fitted", 995, 0.25)
+    assert m.best([longest, fitted], reasons) == [fitted]
+    assert "25.0% risky" in reasons[-1] and "over 25% risky" in reasons[-1]
+    assert "over 25%" in m.recommend([longest])[1]
+
+
 def test_best_keeps_geometry_first_and_drafts_stay_drafts():
     drafts = [trial("long-smooth", 1100, 0, "tight", "short"), trial("long-fitted", 999, 0, "short"),
               trial("long", 1000, 0.05, "tight"), trial("long-round", 1000, 0, "short")]

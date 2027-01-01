@@ -602,6 +602,12 @@ def draw_all(project, a, workers):
     return results
 
 
+def risk_text(share):
+    """Keep a marginal breach of the recommendation limit visible after rounding."""
+    text = f"{share:.1%}"
+    return f"over {TOO_RISKY:.0%}" if share > TOO_RISKY and text == f"{TOO_RISKY:.1%}" else text
+
+
 def best(results, reasons=None):
     """Keep one drawing per family, checking geometry and the risk limit before comparing lengths."""
     chosen = []
@@ -628,8 +634,8 @@ def best(results, reasons=None):
         if reasons is not None and pick["risk_share"] < longest["risk_share"]:
             why = (f"exceeds the {TOO_RISKY:.0%} risk limit" if longest["risk_share"] > TOO_RISKY >= pick["risk_share"]
                    else f"has higher risk at comparable length (at least {NEAR_LENGTH:.0%})")
-            reasons.append(f"Kept {pick['id']} ({pick['length_m']:,.0f} m, {pick['risk_share']:.1%} risky). "
-                           f"{longest['id']} ({longest['length_m']:,.0f} m, {longest['risk_share']:.1%} risky) {why}.")
+            reasons.append(f"Kept {pick['id']} ({pick['length_m']:,.0f} m, {risk_text(pick['risk_share'])} risky). "
+                           f"{longest['id']} ({longest['length_m']:,.0f} m, {risk_text(longest['risk_share'])} risky) {why}.")
     return chosen
 
 
@@ -664,7 +670,7 @@ def recommend(plans):
         pick = min(passing.values(), key=lambda p: p["risk_share"])
         text = "It has the smallest share of risky row length among the plans that passed every check."
     if pick["risk_share"] > TOO_RISKY:
-        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
+        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
     if pick["risk_share"] >= 0.005:
         text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
