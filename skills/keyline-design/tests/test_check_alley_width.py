@@ -70,8 +70,9 @@ def test_exact_fit_and_one_micrometre_tolerance(project):
 
 
 def test_small_shortfall_stays_visible(project, capsys):
-    folder = finished_plan(project("a"), [line(100), line(103.9996)])
-    assert len(report(folder, 4, 0)["shortfalls"]) == 1
+    # Saved coordinates are rounded to millimetres. Leave 3.9996 m after setbacks.
+    folder = finished_plan(project("a"), [line(100), line(105)])
+    assert len(report(folder, 4, .5002)["shortfalls"]) == 1
     assert "3.9996" in capsys.readouterr().out
 
 
