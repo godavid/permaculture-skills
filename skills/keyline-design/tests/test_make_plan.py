@@ -171,6 +171,30 @@ def test_no_process_starts_while_a_thread_reads_maps(tmp_path, monkeypatch):
     assert held == [True, True] and not project.gdal.locked()
 
 
+def test_straight_rows_have_no_smallest_radius():
+    assert m.min_radius([{"min_radius_m": None}, {"min_radius_m": None}]) == np.inf
+    assert m.min_radius([{"min_radius_m": None}, {"min_radius_m": 8.5}]) == 8.5
+
+
+def test_whole_run_with_straight_rows(tmp_path):
+    """Every row of every plan is straight, and the result stays valid JSON."""
+    terrain(tmp_path)
+    out = tmp_path / "out"
+    file = site(tmp_path, expert={"settings": {"bundle.straightness_m": 100000}})
+    assert m.main([str(file), "--out", str(out), "--workers", "2"]) in (0, 2)
+
+    def refuse(name):
+        raise AssertionError(f"{name} is not valid JSON")
+
+    s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"), parse_constant=refuse)
+    assert s["plans"]
+    for p in s["plans"]:
+        rows = gpd.read_file(out / "plans" / p["id"] / "pattern.gpkg", layer="rows").geometry
+        ends = [shapely.Point(g.coords[0]).distance(shapely.Point(g.coords[-1])) for g in rows]
+        assert np.allclose(rows.length, ends, atol=0.01)
+    assert "straightened" in (out / "decisions.md").read_text(encoding="utf-8")
+
+
 def test_scale_bar():
     assert [plan_report.nice(x) for x in (9, 23, 61, 100)] == [5, 20, 50, 100]
 

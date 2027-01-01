@@ -114,8 +114,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import shapely
+from scipy import sparse
 from scipy.ndimage import gaussian_filter1d
-from shapely.geometry import LineString
+from scipy.sparse.linalg import spsolve
+from shapely.geometry import LineString, Point
 from shapely.ops import substring
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -219,6 +221,8 @@ def parameters(cfg):
         step=step, curve_k=max(1, int(round(e("bundle.curve_base_m") / step))),
         win=e("metrics.window_m"), gap=e("bundle.passage_gap_m"),
         max_offset_shift=e("block.max_offset_shift_m"), sigma=e("bundle.smoothing_sigma_m"),
+        # above 10 km the equations lose numerical precision, and the line is straight anyway
+        straightness=math.inf if e("bundle.straightness_m") > 1e4 else e("bundle.straightness_m"),
         extension=e("bundle.extension_m"),
         T_metrics=e("metrics.p90_max_pct"), Tm_metrics=e("metrics.max_max_pct"),
         T=(e("metrics.p90_max_pct") - margin) / 100.0,
@@ -247,10 +251,73 @@ def parameters(cfg):
 
 # --- Geometry ------------------------------------------------------------------------------
 
-def smooth_guide(v, P):
+def workable_stretch(v, workable, point=None):
+    """The stretch of an open contour from its first to its last touch of the workable area
+    (sampled every metre), so that bends outside the land do not turn the straight line. It is at
+    least as long as the land is wide on average (√area, as far as the contour goes): a short
+    touch says little about the direction. `point` (the keypoint) stays on the stretch even when
+    it lies outside the area. A closed line, or one that misses the area, is returned whole."""
+    if v.is_closed:
+        return v
+    s = np.linspace(0.0, v.length, max(int(v.length), 2) + 1)
+    inside = np.flatnonzero(shapely.intersects(workable, shapely.line_interpolate_point(v, s)))
+    if not len(inside):
+        return v
+    a, b = s[inside[0]], s[inside[-1]]
+    if point is not None:
+        t = v.project(Point(point))
+        a, b = min(a, t), max(b, t)
+    wider = max(0.0, math.sqrt(workable.area) - (b - a)) / 2.0
+    return substring(v, max(0.0, a - wider), min(v.length, b + wider))
+
+
+def straighten(p, closed, wave, point=None):
+    """Straightening of the guideline (`bundle.straightness_m`): minimises the squared distance
+    from the evenly spaced points p plus λ times the squared second differences, with
+    λ = (wave / 2π)⁴ and wave in steps. A wave of that length keeps half its amplitude, one of
+    half that length about 6%, and much longer ones stay. At finite values the wave of a ring is
+    at most half its perimeter, otherwise the ring would shrink to a point. wave = inf: the
+    straight line along the long axis of the points. The line keeps passing through `point`
+    (keypoint, guide point). Input: p (n, 2), a ring without the repeated end. Output: (n, 2)."""
+    n = len(p)
+    if n < 5:
+        return p
+    if math.isinf(wave):
+        centre = p.mean(axis=0)
+        axis = np.linalg.svd(p - centre, full_matrices=False)[2][0]
+        if (p[-1] - p[0]) @ axis < 0:    # keep the running direction of the contour
+            axis = -axis
+        h = (p - centre) @ axis
+        if point is not None:    # shifted sideways onto the point
+            d = np.asarray(point) - centre
+            centre = centre + d - (d @ axis) * axis
+        return np.outer(np.linspace(h.min(), h.max(), n), axis) + centre
+    weight, target = np.ones(n), p.copy()
+    if point is not None:
+        i = int(np.argmin(np.hypot(p[:, 0] - point[0], p[:, 1] - point[1])))
+        weight[i], target[i] = 1e7, point
+    centre = target.mean(axis=0)    # projected coordinates are large: solve relative to the centre
+    target = target - centre
+    if closed:
+        wave = min(wave, n / 2.0)
+        D = sparse.diags([1.0, 1.0, -2.0, 1.0, 1.0], [-(n - 1), -1, 0, 1, n - 1], shape=(n, n))
+    else:
+        D = sparse.diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n))
+    A = (sparse.diags(weight) + (wave / (2.0 * math.pi)) ** 4 * (D.T @ D)).tocsc()
+    return np.column_stack([spsolve(A, weight * target[:, j]) for j in range(2)]) + centre
+
+
+def smooth_guide(v, P, workable=None, point=None):
     """Guideline: resampled at the step length, Gaussian smoothing along the line (σ =
-    `bundle.smoothing_sigma_m`), curve limit, and a straight extension of both ends
-    (`bundle.extension_m`) so that the offset rows reach the workable area boundary (M-17)."""
+    `bundle.smoothing_sigma_m`), straightening (`bundle.straightness_m`, 0 = off; through
+    `point`), curve limit, and a straight extension of both ends (`bundle.extension_m`) so that
+    the offset rows reach the workable area boundary (M-17). A fully straight line is fitted to
+    the stretch on the land and extended across the whole of it."""
+    extension = P.extension
+    if math.isinf(P.straightness) and workable is not None:
+        v = workable_stretch(v, workable, point)
+        x0, y0, x1, y1 = workable.bounds
+        extension = max(extension, math.hypot(x1 - x0, y1 - y0))
     closed = v.is_closed
     _, p = k.resample_again(v, P.step)
     if closed:
@@ -258,6 +325,9 @@ def smooth_guide(v, P):
     sig = P.sigma / P.step
     p = np.column_stack([gaussian_filter1d(p[:, i], sig, mode="wrap" if closed else "nearest")
                          for i in range(2)])
+    if P.straightness > 0:
+        p = straighten(p, closed, P.straightness / P.step, point)
+        closed = closed and math.isfinite(P.straightness)
     p = k.curve_limit(p, closed, P.r_min, P.curve_k)
     if closed:
         return LineString(np.vstack([p, p[:1]]))
@@ -265,14 +335,15 @@ def smooth_guide(v, P):
     t1 = p[-1] - p[max(-6, -len(p))]
     t0 /= max(np.hypot(*t0), 1e-9)
     t1 /= max(np.hypot(*t1), 1e-9)
-    return LineString(np.vstack([p[0] + P.extension * t0, p, p[-1] + P.extension * t1]))
+    return LineString(np.vstack([p[0] + extension * t0, p, p[-1] + extension * t1]))
 
 
 def shifted(v, d, P):
     """Offset of the pieces of a row by d (d > 0: left = upslope, because the guideline is oriented
-    upslope-left), with round joins; a sharp tip is rounded by the curve limit (H-23)."""
+    upslope-left), with round joins; a sharp tip is rounded by the curve limit (H-23).
+    Rounding noise can split the offset of a straight line into touching pieces: one row again."""
     output = []
-    for g in k.pieces(v.offset_curve(d, quad_segs=16, join_style="round")):
+    for g in k.pieces(shapely.line_merge(v.offset_curve(d, quad_segs=16, join_style="round"))):
         if g.length < P.min_row:
             continue
         closed = g.is_closed
@@ -760,7 +831,7 @@ def candidates(main_lns, workable, P):
     for sz in np.arange(sz0, zg.max(), P.contour_interval):
         for v in k.contours(main_lns, float(sz)):
             if v.intersection(workable).length >= P.candidate_min:
-                output.append((float(sz), smooth_guide(v, P)))
+                output.append((float(sz), smooth_guide(v, P, workable)))
     return output
 
 
@@ -846,7 +917,12 @@ def design_it(ctx, main_lns, key_of, log):
         if v is None:
             log(f"  Warning: there is no contour through point {pid} (is it outside the DEM?)")
             continue
-        backward.append((pid, float(main_lns.z_xy(x, y)), smooth_guide(v, P)))
+        guide = smooth_guide(v, P, ctx.workable, (x, y))
+        off = guide.distance(Point(x, y))
+        if P.straightness > 0 and off > 1.0:
+            log(f"  Warning: the curve limit moved the guideline of point {pid} "
+                f"{k.number(off, 1)} m away from the point")
+        backward.append((pid, float(main_lns.z_xy(x, y)), guide))
     while backward:
         originates = sorted(((build_bundle(ctx, v, base, True), pid, sz, v) for pid, sz, v in backward),
                       key=lambda e: (-round(rank(ctx, e[0]), 3), e[1]))
@@ -1680,6 +1756,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     if P.row_spacing <= 0 or P.turn_area < 0 or P.tolerance < 0 or P.contour_interval <= 0 or P.step <= 0:
         k.exit_with(k.CODE_BAD_INPUT, "Error: the row spacing, sampling step and candidate contour "
                                      "interval must be positive; the headland and tolerance must not be negative.")
+    if P.straightness < 0:
+        k.exit_with(k.CODE_BAD_INPUT, "Error: bundle.straightness_m must be 0 (off) or a positive length "
+                                     f"(above 10 000 m: straight rows); it is {P.straightness}.")
     fill_mode = math.isfinite(P.wedge_min)
     if fill_mode and not (P.machine_width - 1e-9 <= P.wedge_min <= P.tight + 1e-9):
         k.exit_with(k.CODE_BAD_INPUT,

@@ -52,4 +52,6 @@
 
 Run once without `expert`, look at the candidates in `base/keypoint.gpkg` and the line ids in `base/guidelines.gpkg`, then
 fix what you want to change and run into a new folder. To move rows, change the keypoints, the valley threshold or the
-`bundle.*` settings. Row spacing and machine size belong to the fields above, not to `settings`.
+`bundle.*` settings. If the rows wave too much for the machine, set `bundle.straightness_m`: waves of this many metres
+are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. They then fall more
+steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
