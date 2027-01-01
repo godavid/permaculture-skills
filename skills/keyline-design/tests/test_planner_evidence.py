@@ -22,6 +22,31 @@ def evidence(tmp_path, profile, contour, later=None):
     return project
 
 
+@pytest.mark.parametrize("station, phrase, warning", [
+    (120., "the same position", False),
+    (122., "2.00 m downstream", False),
+    (40., "80.00 m upstream", True),
+    (None, "no usable break", True),
+])
+def test_window_evidence_follows_the_chosen_station_not_its_rank(tmp_path, station, phrase, warning):
+    project = m.Project(tmp_path)
+    project.decide("keypoints", ["V1-A2"])
+    valley = dict(A=[dict(id="V1-A1", s_m=15.), dict(id="V1-A2", s_m=120.)],
+                  A_windows=[dict(window_m=40., s_m=station), dict(window_m=60., s_m=117.5)])
+    m.window_evidence(project, dict(valleys=[valley, dict(A=[])]))
+    assert bool(project.warnings) is warning
+    text, = project.reasons + project.warnings
+    assert "V1-A2" in text and phrase in text and "2.50 m upstream" in text
+    assert project.config["decisions"]["keypoints"]["value"] == ["V1-A2"]
+
+
+def test_window_gap_does_not_imply_agreement(tmp_path):
+    project = m.Project(tmp_path)
+    project.decide("keypoints", ["V1-A1"])
+    m.window_evidence(project, dict(valleys=[dict(A=[dict(id="V1-A1")], A_windows=None)]))
+    assert not project.reasons and "missing heights" in project.warnings[0]
+
+
 def test_show_weak_agreement_at_a_confluence(tmp_path):
     project = evidence(tmp_path, 100., 97.75)
     m.choose_keypoints(project, {})

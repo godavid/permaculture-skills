@@ -338,6 +338,60 @@ def _long_profile(gradient, seed=None, length=600.0):
     return {"s": s, "z": z}
 
 
+def test_window_check_matches_separate_step_03_runs(project):
+    p = _a_project(project, 10.)
+    write_workable_area(p)
+    assert run_it(p, "find_keypoints", "--quiet") == 3
+    checks = _report(p)["valleys"][0]["A_windows"]
+    assert [r["window_m"] for r in checks] == [40., 60.]
+    for row in checks:
+        write_config(p, {"keypoint.gradient_window_m": row["window_m"],
+                         "keypoint.mouth_dist_m": max(50., row["window_m"])})
+        assert run_it(p, "find_keypoints", "--quiet") == 3
+        candidates = _report(p)["valleys"][0]["A"]
+        first = next((c["s_m"] for c in candidates if c["significant"] and c["on_workable_area"]
+                      and not c["at_mouth"]), None)
+        assert first == row["s_m"]
+
+
+def test_window_check_remeasures_significance_and_skips_unusable_breaks():
+    p = dict(L=50., noise_sigmas=3., r_max=.85)
+    sz = _long_profile(lambda s: np.where(s < 120, .08, np.where(s < 320, .03, .005)))
+    sz.update(internal_gap=False, s_mouth=600.)
+    for accepted, station in [(0, 120), (200, 320), (400, None)]:
+        assert kc.check_windows(sz, 20., p, lambda s: s > accepted) == [
+            dict(window_m=40., s_m=station), dict(window_m=60., s_m=station)]
+    sz["internal_gap"] = True
+    assert kc.check_windows(sz, 20., p, lambda s: True) is None
+
+
+@pytest.mark.parametrize("end", [176., 480.])
+def test_window_check_uses_the_full_length_on_both_sides(end):
+    p = dict(L=50., noise_sigmas=3., r_max=.85)
+    sz = _long_profile(lambda s: np.where(s < 120, .08, .03), length=end)
+    sz.update(internal_gap=False, s_mouth=175.)
+    assert kc.check_windows(sz, 20., p, lambda s: True) == [
+        dict(window_m=40., s_m=120.), dict(window_m=60., s_m=None)]
+
+
+def test_window_check_keeps_valleys_without_an_exception(project):
+    p = project("b", cell=2.)
+    x, y = local_grid(p)
+    s = 480. - y
+    z = 100. - .08 * s + .05 * np.maximum(s - 120., 0.) + .12 * abs(abs(x) - 100.)
+    write_raster(p, p.path_of.work_dem, z)
+    write_flow(p, np.maximum(s, 0.))
+    write_valley_lines(p, [LineString([(a, 480), (a, 20)]) for a in (-100, 100)])
+    write_ridge_lines(p, [])
+    write_workable_area(p)
+    write_decision(p, "keypoints", ["V1-A1", "V2-A1"])
+    write_decision(p, "keypoint_in_excluded_area", ["V2-A1"])
+    assert run_it(p, "find_keypoints", "--quiet") == 0
+    first, second = _report(p)["valleys"]
+    assert [r["s_m"] for r in first["A_windows"]] == [120., 120.]
+    assert "A_windows" not in second
+
+
 def _steepest(sz):
     """s of C, the steepest point of the smoothed long profile."""
     return float(sz["s"][np.argmax(k.moving_mean(-np.gradient(sz["z"], sz["s"]), 5))])

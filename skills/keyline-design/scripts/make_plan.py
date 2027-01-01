@@ -406,6 +406,40 @@ def keypoint_evidence(project, points, chosen):
             project.warnings.append(f"{p.id} is near a confluence. Check where the two flows meet before staking.")
 
 
+def window_evidence(project, report):
+    """Compare automatic choices by station on the same valley. Ranks can change."""
+    chosen = project.config["decisions"].get("keypoints", {}).get("value", [])
+    for valley in report["valleys"]:
+        point = next((a for a in valley.get("A", []) if a["id"] in chosen), None)
+        if not point or "A_windows" not in valley:
+            continue
+        label = point["id"]
+        if valley["A_windows"] is None:
+            project.warnings.append(f"{label}: missing heights inside the profile. "
+                                    "Check the break on site. We could not compare window lengths.")
+            continue
+        window = project.config["keypoint"]["gradient_window_m"]["value"]
+        remarks = []
+        check = False
+        for trial in valley["A_windows"]:
+            if trial["s_m"] is None:
+                position = "no usable break"
+                check = True
+            else:
+                shift = trial["s_m"] - point["s_m"]
+                if abs(shift) > window:
+                    check = True
+                position = (f"{abs(shift):.2f} m {'downstream' if shift > 0 else 'upstream'}"
+                            if shift else "the same position")
+            remarks.append(f"{trial['window_m']:g} m gives {position}")
+        text = (f"{label}: the plan measures {window:g} m on each side. For the first usable break on "
+                "the same valley line, " + " and ".join(remarks) + ".")
+        if check:
+            project.warnings.append(text + " Check the break on site.")
+        else:
+            project.reasons.append(text)
+
+
 def choose_keypoints(project, expert):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
@@ -1008,6 +1042,8 @@ def make(site_file, out, workers, terrain_source="auto"):
         choose_keypoints(project, expert)
         project.write()
         project.run("find_keypoints")
+        if "keypoints" not in expert:
+            window_evidence(project, json.loads((out / "base/report/03-keypoints.json").read_text(encoding="utf-8")))
         project.run("draw_guidelines", allowed=(3,), log="draw_guidelines-candidates")
         choose_directions(project, expert)
         project.write()

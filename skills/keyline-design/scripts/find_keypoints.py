@@ -315,7 +315,7 @@ def cross_section(f, line, step, flow_acc=None, min_acc=math.inf):
     win = max(int(round(SMOOTHING_M / step_map)), 1)
     gradient = k._moving_mean(np.gradient(-z, s), win)
     return {"s": s, "x": m["x"][reason], "y": m["y"][reason], "z": z, "gradient": gradient, "line": line,
-            "extension_m": extension}
+            "extension_m": extension, "internal_gap": bool((np.diff(np.flatnonzero(reason)) > 1).any())}
 
 
 def z_s(sz, s):
@@ -379,6 +379,22 @@ def a_candidates(sz, s_c, L, r_max=1.0, floor=0.0):
         if all(abs(ss - s2) >= L for _, s2 in output):
             output.append((rr, ss))
     return sorted(output, key=lambda x: (insignificant[x[1]], x[1], x[0]))
+
+
+def check_windows(sz, s_c, p, usable):
+    """First usable significant break on this same line with shorter and longer windows."""
+    if sz["internal_gap"]:
+        return None  # Do not claim agreement across an interpolation through missing samples.
+    results = []
+    for L in (0.8 * p["L"], 1.2 * p["L"]):
+        floor = noise_floor(sz, L, p["noise_sigmas"])
+        choices = a_candidates(sz, s_c, L, p["r_max"], floor)
+        # The measured profile may extend beyond the field. Keep the configured mouth
+        # exclusion in usable() and extend it when the trial window is longer.
+        station = next((s for _, s in choices if sz["s_mouth"] is not None and s < sz["s_mouth"] - L
+                        and is_significant(sz, s, L, p["r_max"], floor) and usable(s)), None)
+        results.append({"window_m": L, "s_m": station})
+    return results
 
 
 def cut_through(sz, level):
@@ -809,6 +825,16 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
             r["remark"] = "; ".join(x for x in (r["remark"], "lies above C (inflection)")
                                         if x)
     b_z = [v["z_m"] for v in b_h.values() if v is not None]
+    # A decision about a named candidate cannot be carried to a different ranking.
+    profile_breaks = [r for r in records_list if r["type_name"] == "A"]
+    exception = any(r["id"] in excluded_decision for r in profile_breaks)
+    if not exception and any(r["significant"] and r["on_workable_area"] and not r["at_mouth"]
+                             for r in profile_breaks):
+        def usable(s):
+            flags = candidate_flags(sz, s, sz["line"].interpolate(s), confluences, boundary,
+                                    lower_end, workable, p, excluded_strip)
+            return flags["on_workable_area"] and not flags["at_mouth"]
+        summary_data["A_windows"] = check_windows(sz, s_c, p, usable)
     summary_data.update({
         "C": {"s_m": s_c, "z_m": z_s(sz, s_c), "gradient_pct": 100 * float(sz["gradient"][ic]),
               **_xy(sz, s_c)},
