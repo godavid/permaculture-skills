@@ -1,4 +1,4 @@
-# Design
+# Design of the keyline skills
 
 Two agent skills that turn a property boundary and a terrain model into a measured keyline plan.
 Anyone should be able to use them without keyline training, and a designer should be able to
@@ -52,7 +52,7 @@ The plan is a proposal. Levels are checked on site before anything is dug or pla
 ```
 skills/keyline-design/       SKILL.md, scripts, config, references, tests
 skills/keyline-simulation/   SKILL.md, scripts, references, tests
-benchmarks/                  shared test sites and the measurement that pull requests report
+benchmarks/keyline/          shared test sites and the measurement that pull requests report
 docs/                        this file
 ```
 
