@@ -1,5 +1,6 @@
 """Read the verified release and measure the actual row chords on each trial."""
 import json
+import math
 
 import pytest
 from shapely.geometry import LineString, box
@@ -30,7 +31,13 @@ def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
     assert pair["planned_m"] > pair["limit_m"] == 24.5
     assert pair["chords_m"] == pytest.approx(24.)
     assert result["kink"]["row_clearance"]["conflicts"] == []
-    assert "Row pairs below their minimum gap: 1" in capsys.readouterr().out
+    targeted = result["row_gaps"]
+    assert targeted["point_count"] == result["original"]["point_count"] + 1
+    assert targeted["added_chainages_m"] == {"A-k-0": [pytest.approx(math.hypot(8., 2.))]}
+    assert targeted["row_clearance"]["conflicts"] == []
+    text = capsys.readouterr().out
+    assert "Row pairs below their minimum gap: 1" in text
+    assert "No change to the stake sheet." in text
     assert p.path_of.stakeout_csv.read_bytes() == before
 
     # The second row has no stakes. Deselecting it should not erase the warning

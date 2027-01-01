@@ -270,6 +270,14 @@ on the drawing. `unavailable` means the check could not run. The gaps use the no
 even with `--movement`. Check the gaps again after moving stakes on site. Passing the minimum gap does
 not prove that a machine can make the turns. No trial changes the issued stakes.
 
+If straight spans break a minimum gap, look for a `row_gaps` trial. It keeps the issued positions, adds a
+vertex of greatest deviation on each affected span and checks the gaps again. It then tries removing each
+extra point in reverse station order per row. It leaves at least 0.5 m or the requested `--minimum-spacing`,
+whichever is larger, on either side of each new point. `added_chainages_m` gives distances along the drawing
+from the first stake of each affected row. There is no trial if these splits cannot clear every gap.
+This is a check of gaps alone. Read the deviations, crossings and repeated positions separately. The search
+can miss a better split and gives no guarantee under movement of the stakes.
+
 ```bash
 bash <skill>/scripts/run.sh check_stake_spans --config keyline.toml --tolerance 0.3 --target spans.json
 ```

@@ -268,6 +268,73 @@ def search(title, g, p, s, t, tolerance, lower, the_rest, manifest, loop_ring, p
     return rows
 
 
+def fill_row_gaps(lines, first, check, tolerance, lower):
+    """Split spans where two rows come too close, then try removing redundant inserts."""
+    trial = first.copy()
+    stations = {}
+    extra = defaultdict(set)
+    vertices = {}
+    minimum = max(kit.MERGE_DIST_M, lower or 0.)
+
+    def recheck():
+        return check({name: value[0] for name, value in trial.items()}).get("conflicts")
+
+    def shape(name, t):
+        return total_sum(lines[name][0], *vertices[name], t, tolerance)
+
+    # Each inserted station is a distinct existing vertex. Stop when no
+    # offending span admits another split or a drawing cannot be checked.
+    pending = recheck()
+    if not pending or any(pair["planned_m"] < pair["limit_m"] - 1e-6 for pair in pending):
+        return None
+    issued = {name: set(t) for name, (_, t) in lines.items()}
+
+    def long_enough(name, positions):
+        new = [a not in issued[name] or b not in issued[name] for a, b in zip(positions, positions[1:])]
+        xy = np.round(places(lines[name][0], positions), 3)
+        return np.all(np.linalg.norm(np.diff(xy, axis=0), axis=1)[new] >= minimum)
+
+    while pending:
+        spans = {(pair[side], i - 1) for pair in pending for side in ("a", "b")
+                 for i in pair[side + "_spans"]}
+        insert = defaultdict(set)
+        for name, i in sorted(spans):
+            g, fixed = lines[name]
+            if name not in stations:
+                stations[name] = list(fixed)
+                vertices[name] = point_item(g)
+            a, b = stations[name][i:i+2]
+            deviation, x = segment(g, *vertices[name], a, b)
+            if deviation <= .001 or not a < x < b:
+                continue
+            if long_enough(name, [a, x, b]):
+                insert[name].add(x)
+        if not insert:
+            return None
+        for name, adding in insert.items():
+            extra[name].update(adding)
+            stations[name] = sorted([*stations[name], *adding])
+            trial[name] = shape(name, stations[name])
+        pending = recheck()
+    if pending is None:
+        return None
+
+    for name in sorted(extra):
+        for x in sorted(extra[name], reverse=True):
+            shorter = [s for s in stations[name] if s != x]
+            if not long_enough(name, shorter):
+                continue
+            before = trial[name]
+            trial[name] = shape(name, shorter)
+            if recheck() == []:
+                stations[name] = shorter
+                extra[name].remove(x)
+            else:
+                trial[name] = before
+    added = {name: sorted(positions) for name, positions in extra.items() if positions}
+    return trial, added
+
+
 def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=None, *, row_check=None):
     segments, variants_list = {}, {}
     if radius is not None and (elapsed is None or not 0 < radius < tolerance):
@@ -336,6 +403,10 @@ def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=
                 if not {r["onset_m"] for r in segments[n]} <= set(paths[n]) or paths[n][-1] != length[n]:
                     raise ArithmeticError("The search left out an original stake.")
                 variants_list[title][n] = total_sum(g, *point_item(g), paths[n], tolerance, stash[n])
+    if row_check:
+        split = fill_row_gaps(lines, variants_list["original"], row_check, tolerance, lower)
+        if split:
+            variants_list["row_gaps"], added = split
     for mode, row_line in variants_list.items():
         m = {n: v[1] for n, v in row_line.items()}
         geom_info = {n: v[0] for n, v in row_line.items()}
@@ -355,6 +426,10 @@ def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=
             encounters=displacements(original, pairs, tolerance), lines=m)
         if row_check:
             data_items[mode]["row_clearance"] = row_check(geom_info)
+        if mode == "row_gaps":
+            if data_items[mode]["row_clearance"].get("conflicts") != []:
+                raise ArithmeticError("The measured gaps differ from the trial.")
+            data_items[mode]["added_chainages_m"] = added
         if mode in together:
             paths, notes_map, minimum = together[mode]
             a = data_items[mode]
@@ -531,6 +606,9 @@ def main(argv=None):
                 continue
             print(f"{mode} – {v['point_count']} points, {v['large_count']}/{v['spacing_count']} spacings above the limit, "
                   f"largest deviation {v['largest_m']:.4f} m")
+            if mode == "row_gaps":
+                count = sum(len(x) for x in v["added_chainages_m"].values())
+                print(f"  {count} extra points to check row gaps only. No change to the stake sheet.")
             gap = v.get("row_clearance")
             if gap and "unavailable" in gap:
                 print(f"  Cannot check gaps between rows: {gap['unavailable']}")
