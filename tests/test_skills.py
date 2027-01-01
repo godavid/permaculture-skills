@@ -19,6 +19,9 @@ class SkillFolders(unittest.TestCase):
             with self.subTest(skill=skill.name):
                 self.assertTrue((skill / "SKILL.md").is_file(), "SKILL.md is missing")
                 h = header(skill)
+                for value in h.values():  # the part of YAML that needs no parser
+                    self.assertRegex(value, r"^\w", "start the value with a letter, without quotes")
+                    self.assertNotRegex(value, r":\s|:$|\s#", "': ' and ' #' have a meaning in YAML; write it otherwise")
                 self.assertRegex(skill.name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
                 self.assertEqual(h.get("name"), skill.name, "the name must equal the folder")
                 self.assertTrue(0 < len(h.get("description", "")) <= 1024, "the description needs 1 to 1024 characters")
@@ -35,7 +38,8 @@ class SkillFolders(unittest.TestCase):
         for skill in SKILLS:
             with self.subTest(skill=skill.name):
                 for page in skill.rglob("*.md"):
-                    for link in re.findall(r"\]\(([^)\s]+)\)", page.read_text(encoding="utf-8")):
+                    text = page.read_text(encoding="utf-8")
+                    for link in re.findall(r"\]\(\s*<?([^)>\s]+)", text) + re.findall(r"(?m)^ {0,3}\[[^\]]+\]:\s*<?([^>\s]+)", text):
                         path = link.split("#")[0]
                         if not path or re.match(r"[a-z]+:", path):
                             continue

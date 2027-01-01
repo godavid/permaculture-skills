@@ -25,8 +25,9 @@ skills/<name>/tests/         required when there are scripts
 
 - **Name.** Lowercase words with hyphens, the same in the folder and in `SKILL.md`. Skills from many projects end up in one
   folder on the user's computer, so the name has to make sense there: `keyline-design`, not `design`.
-- **Header.** `name`, `description` and `license: MIT`, each on one line. The assistant picks the skill by its description, so
-  write when to use it, in the words people ask with.
+- **Header.** `name`, `description` and `license: MIT`, each on one line, without quotes around
+  the value or `: ` inside it. The assistant picks the skill by its description, so write when to use it, in the words
+  people ask with.
 - **Nothing outside the folder.** Every skill can be installed alone. It does not read files or link to pages of another
   skill. It may use the files that another skill wrote for the user.
 - **Calculate, do not guess.** What can be measured or computed goes into a script with tests.
