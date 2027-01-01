@@ -36,6 +36,7 @@ from scipy.ndimage import map_coordinates
 import shapely
 from shapely.ops import substring
 
+import common as k
 import fetch_terrain
 import plan_report
 
@@ -561,6 +562,34 @@ def water_check(project, folder):
                 to_valley_m=float(length[pieces.to_valley].sum()), risk_share=float(length[pieces.risky].sum() / length.sum()))
 
 
+def layout_checks(project, plan):
+    """Measure the retained rows together, including gaps across bundle boundaries."""
+    pattern = f"plans/{plan['id']}/pattern.gpkg"
+    rows = project.layer(pattern, "rows")
+    guides = project.layer(pattern, "guideline_lines")
+    excluded = project.layer("base/landform.gpkg", "excluded_areas")
+    spacing = plan["spacing_m"]
+    tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
+    lines = list(rows.geometry)
+    distances = k.minimal_dists(lines, 2 * spacing)
+    gaps = k.row_spacing_points(lines, spacing, obstacle=excluded.geometry.union_all() if len(excluded) else None)
+    checks = [k.row_spacing_row(d, spacing, tolerance) for d in gaps]
+    lengths = rows.geometry.length
+
+    def share(key):
+        return float(np.average([c[key] for c in checks], weights=lengths))
+
+    selected = [p for name in ("keypoints", "guide_points")
+                for p in project.config["decisions"].get(name, {}).get("value", [])]
+    sources = rows.block_id.map(guides.set_index("id").source)
+    used = [p for p in selected if (sources == f"keyline {p}").any()]
+    return dict(tolerance_m=tolerance, closest_m=min((float(d) for d in distances if math.isfinite(d)), default=None),
+                on_target_share=share("good_ratio"), unmeasured_share=share("unmeasured_ratio"),
+                too_close_share=share("tight_ratio"), too_wide_share=share("wide_ratio"),
+                from_guides_m=float(lengths[sources.isin([f"keyline {p}" for p in used])].sum()),
+                used_points=used, unused_points=[p for p in selected if p not in used])
+
+
 def draw_all(project, a, workers):
     """Two styles for every family first; the smoother ones only where none passed."""
     (project.folder / "config").mkdir(exist_ok=True)
@@ -742,6 +771,7 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
+            plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:

@@ -166,10 +166,14 @@ def test_whole_run(tmp_path):
     assert (out / "result" / f"{chosen['family']}-stakes.csv").exists()
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
+    assert "Target spacing" in page and "Closest rows" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3
     for p in s["plans"]:    # the shares come from the measured pieces, also where rows were cut
         assert p["measured_m"] > 0.6 * p["length_m"] and 0 <= p["risk_share"] <= 1
+        layout = p["layout"]
+        assert sum(v for k, v in layout.items() if k.endswith("_share")) == pytest.approx(1)
+        assert layout["from_guides_m"] <= p["length_m"] + 0.001
     # A second run never overwrites the first.
     assert m.main([str(tmp_path / "site.json"), "--out", str(out)]) == 1
 
