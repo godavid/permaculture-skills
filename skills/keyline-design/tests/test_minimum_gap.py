@@ -18,6 +18,13 @@ def test_no_trial_when_no_closer_neighbour(tmp_path, distance):
     assert m.gap_trial(project, SITE, water(distance)) is None
 
 
+def test_trigger_below_display_precision(tmp_path, monkeypatch):
+    project = m.Project(tmp_path)
+    monkeypatch.setattr(m, "draw", lambda *args: dict(id="gap", family="gap", ok=False))
+    m.gap_trial(project, SITE, water(24.4999))
+    assert "missed the minimum by less than 1 cm" in project.reasons[-1]
+
+
 def test_keep_explicit_minimum_and_ignore_drafts(tmp_path):
     project = m.Project(tmp_path)
     assert m.gap_trial(project, SITE, None) is None

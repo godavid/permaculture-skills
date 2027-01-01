@@ -739,7 +739,9 @@ def gap_trial(project, a, water):
         if key.replace("__", ".") in project.fixed:
             rule[key] = float(k.value(project.config, key.replace("__", ".")))
     trial = draw(project, a, "gap", rule, water["style"])
-    project.reasons.append(f"The closest rows in Water first are {layout['closest_m']:.2f} m apart. "
+    shortfall = minimum - layout["closest_m"]
+    amount = "less than 1 cm" if shortfall < .01 else f"about {shortfall:.2f} m"
+    project.reasons.append(f"The closest pair in Water first missed the minimum by {amount}. "
                            f"We also tried keeping at least {minimum:g} m between all rows. "
                            f"The offset limit was {rule['block__max_offset_shift_m']:g} m and the long-row "
                            f"threshold was {rule['bundle__long_row_m']:g} m.")
