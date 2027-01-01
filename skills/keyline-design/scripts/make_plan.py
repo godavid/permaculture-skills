@@ -75,7 +75,7 @@ def number(site, name, default, low, high):
 def answers(site):
     """The user's answers completed with defaults, and a sentence for every default."""
     known = {"name", "boundary", "terrain", "use", "machine", "avoid", "row_spacing_m",
-             "tree_spacing_m", "rip_between_rows_m", "expert"}
+             "tree_spacing_m", "rip_between_rows_m", "wind_from", "expert"}
     if not isinstance(site, dict) or set(site) - known:
         raise SiteError("Unknown field in the site file: " + ", ".join(sorted(set(site) - known))
                         if isinstance(site, dict) else "The site file must be a JSON object.")
@@ -121,9 +121,10 @@ def answers(site):
             why.append(f"Tree spacing was not given: {trees:g} m. It depends on the species; "
                        "it changes the tree count, not the rows.")
     between = number(site, "rip_between_rows_m", None, 0.5, 100)
+    wind = number(site, "wind_from", None, 0., 360.)
     name = "".join(c for c in str(site.get("name") or "My land") if c.isprintable()).strip()
     return dict(name=name or "My land", use=use, width=width, radius=radius,
-                spacing=spacing, trees=trees, between=between), why
+                spacing=spacing, trees=trees, between=between, wind_from=wind), why
 
 
 # --- terrain, boundary and what to avoid ----------------------------------------------------
@@ -352,6 +353,25 @@ class Project:
 
 
 # --- the professional choices, each with its rule -------------------------------------------
+
+def landform_warnings(report):
+    """Point to measured ground inside the usable area and uncertain catchment edges."""
+    warnings = []
+    area = report["warning_slope_workable_m2"]
+    if area > 0:
+        limit = report["config"]["landform.warning_slope_pct"]["value"]
+        size = f"{area:,.0f} m²" if area >= 1 else "less than 1 m²"
+        warnings.append(f"Outside the exclusions, {size} of the ground is steeper than {limit:g}%. "
+                        "Check slope stability and machine access on site before working there. "
+                        "This is the ground slope, not the slope along a row.")
+    segments = report["catchments"]["possible_inflow_segments"]
+    if segments:
+        warnings.append("Check for runoff entering the catchments of valley segments "
+                        + ", ".join(segments) + ". Find each valley_id in the catchments layer of base/landform.gpkg. "
+                        "The model stops flow at the grid edge and gaps in the survey. "
+                        "Higher ground there may feed these catchments. Check after heavy rain.")
+    return warnings
+
 
 def choose_threshold(project, expert):
     """Catchment size at which a hollow counts as a valley."""
@@ -960,8 +980,9 @@ def make(site_file, out, workers, terrain_source="auto"):
     project.run("prepare_terrain", allowed=(0, 2) if sketch else (0,))
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
     prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
+    landform = json.loads((out / "base" / "report" / "02-landform.json").read_text(encoding="utf-8"))
     # The grid edge, gaps in the survey and incomplete slope windows are different checks.
-    warnings = [*unused, *prepared["warning"]]
+    warnings = [*unused, *prepared["warning"], *landform_warnings(landform)]
     if prepared["coverage_share"] < 0.995:
         warnings.insert(0, f"The terrain data cover only {prepared['coverage_share']:.0%} of the land. White areas on the map are "
                            "unknown, not flat.")
