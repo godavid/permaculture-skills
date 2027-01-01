@@ -68,6 +68,25 @@ are the user's to check; the method is experimental and one group of rows should
 Do not promise more water, yield or drought resistance. What the evidence supports is in
 [references/rules.md](references/rules.md).
 
+## 4. Offer the field outputs
+
+After the result is shown, and only for a plan the user wants to take further, offer what fits. Each is one
+command on the run folder; options, files and exit codes: [references/steps.md](references/steps.md#field-outputs).
+
+| The user wants | Run | Say with it |
+|---|---|---|
+| A list of the row numbers | `plan_io` | The numbers belong to this drawing of this plan |
+| Lines for a tractor with auto-steer | `export_guidance` | Not tested on a real display: try two rows and check one line on the ground first. Read [references/guidance-export.md](references/guidance-export.md) before you answer questions; it also links the third-party GPL QGIS plugin that writes vendor formats, which this skill does not. Plough passes and the ripped rows of a subsoiling plan are cut at do-not-rip stretches; tree rows are exported whole unless `--cut-rows`: nobody may rip along a row inside a stretch |
+| To say which species goes where, and a list for the nursery | `assign_species` | The tool counts what the user chose. Make no claim that a species suits the site |
+| A printed drawing for the planting crew, or of the ripping lines of a subsoiling plan | `draw_planting` | Print at 100 % and measure the scale bar first |
+| To know what the terrain model can resolve | `terrain_accuracy` | Ask for the vertical accuracy and where the figure comes from; never invent one. Informational |
+| To see how level the drawn rows are | `measure_level` | Informational; levels are still checked on site |
+
+The row numbers in these files belong to one drawing of one plan: run the tools again after every redraw. A plan
+that failed its checks comes out only as a DRAFT, which is not for planting, ordering or ripping; a CSV file
+says so in its name only. No tool removes or shortens a do-not-rip stretch. The two reports change no verdict of
+the plan.
+
 ## For experts
 
 Every automatic choice can be fixed in `site.json` under `"expert"`: valley threshold, keypoints, how far the drawn
