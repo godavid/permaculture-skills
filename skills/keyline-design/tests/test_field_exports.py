@@ -22,7 +22,7 @@ def drawing(tmp_path):
     summary = dict(name="Test", answers={"use": "silvopasture"})
     plan = dict(id="water", family="water", title="Water", ok=True, tree_spacing_m=4)
     row = k.level_geom(LineString([(0, 250), (20, 250)]))
-    k.write_gpkg(source / "pattern.gpkg", "rows", [{"id": "A"}], [row], k.LEVEL_CRS)
+    k.write_gpkg(source / "pattern.gpkg", "rows", [{"id": "A", "rip_length_m": 20.}], [row], k.LEVEL_CRS)
     k.write_gpkg(source / "pattern.gpkg", "row_ends", [{"row_id": "A"}], [row.interpolate(0)], k.LEVEL_CRS)
     k.write_gpkg(source / "no-rip.gpkg", "do_not_rip", [{"id": "1"}], [row], k.LEVEL_CRS)
     points = gpd.GeoDataFrame({"line_id": ["A", "A"], "seq_no": [1, 2], "chainage_m": [0., 20.],
@@ -77,6 +77,8 @@ def test_issue_the_checked_pair_even_if_working_files_change(drawing):
     issued = k.read_gpkg(path, "stake_points")
     assert issued.geometry.equals(points.geometry) and issued.chainage_m.tolist() == [0., 20.]
     assert "on_rip" in points and "on_rip" not in issued and "do_not_rip" in k.gpkg_layers(path)
+    assert "rip_length_m" not in k.read_gpkg(path, "rows")
+    assert "rip_length_m" in project.layer("plans/water/pattern.gpkg", "rows")
 
 
 def test_chainage_follows_each_line_before_coordinate_rounding(project):

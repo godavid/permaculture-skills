@@ -88,6 +88,8 @@ def exports(project, summary, plan, folder):
         if layer in ("rips", "no_rip", "stake_points") or (draft and geometry in ("Point", "MultiPoint")):
             continue
         data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
+        if layer == "rows":
+            data = data.drop(columns="rip_length_m", errors="ignore")
         pyogrio.write_dataframe(data, package, layer=layer, driver="GPKG")
     files.append(package.name)
     if (source / "passes.gpkg").exists():
