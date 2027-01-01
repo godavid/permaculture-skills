@@ -84,18 +84,26 @@ def repair(rows, workable, P, ends, rip_cut_fn, log):
     turn_area = P.turn_area if log.get("new_turn_area") else 0.
     for row_line in rows:
         g = row_line["geom"]
-        if not workable.covers(g) or g.is_closed or not g.is_simple:
-            raise ValueError(f"Local repair needs a simple, open line inside the area: {row_line['id']}")
-        side = push_aside(g, workable, P) if log.get("offset") else g
+        if not isinstance(g, shapely.LineString) or g.is_empty or not g.is_valid or g.is_closed or not g.is_simple:
+            raise ValueError(f"Local repair needs a simple, open line: {row_line['id']}")
+        covered = workable.covers(g)
+        side = push_aside(g, workable, P) if covered and log.get("offset") else g
         pieces = [(0., g.length)] if side is not g else []
         if side is not g:
             log["offsets"].append({"original_id": row_line["id"], "hausdorff_m": side.hausdorff_distance(g)})
         else:
-            for part_no in m.cut_rim(g, rim, P.machine_width/2, None):
+            # A gap between samples can cross the boundary. Rim distance alone also
+            # admits exterior pieces, so clip first and keep all stations on g.
+            inside = g if covered else g.intersection(workable)
+            for part_no in m.cut_rim(inside, rim, P.machine_width/2, None):
                 a, b = sorted(g.project(shapely.Point(c)) for c in (part_no.coords[0], part_no.coords[-1]))
                 a = a+turn_area if a > 1e-8 else 0.
                 b = b-turn_area if b < g.length-1e-8 else g.length
                 if b-a >= P.min_row:
+                    if not covered:
+                        kept = substring(g, a, b)
+                        if not workable.covers(kept) or kept.distance(rim) < P.machine_width/2:
+                            continue
                     pieces.append((a, b))
         pieces.sort()
         x = sorted({0., g.length, *(h for ab in pieces for h in ab)})
@@ -118,13 +126,21 @@ def repair(rows, workable, P, ends, rip_cut_fn, log):
             if "l1_end" in row_line:
                 s["l1_end"] = end
             for i, place in enumerate((a, b)):
-                if place in (0., g.length):
-                    continue
-                log["new_ends"].append({"original_id": row_line["id"], "s_m": place,
-                                         "x": g.interpolate(place).x, "y": g.interpolate(place).y})
-                if turn_area:
-                    # The new headland lies inside the area, continuing the kept end.
-                    end[i] = shapely.get_coordinates(substring(g, place, place+(1 if i else -1)*turn_area))
+                if place not in (0., g.length):
+                    log["new_ends"].append({"original_id": row_line["id"], "s_m": place,
+                                             "x": g.interpolate(place).x, "y": g.interpolate(place).y})
+                    if turn_area:
+                        end[i] = shapely.get_coordinates(substring(g, place, place+(1 if i else -1)*turn_area))
+                if not covered and end is not None and end[i] is not None and len(end[i]) >= 2:
+                    # The postprocessor can retry a turn even at an unchanged end.
+                    # Protect the same length of path it would use for the headland.
+                    outward = shapely.LineString(end[i])
+                    if outward.length < P.turn_area - 1e-9:
+                        continue
+                    turn = substring(outward, 0., P.turn_area)
+                    if not workable.covers(turn) or turn.distance(rim) < P.machine_width/2:
+                        end[i] = None
+                        s["turn_area_conflict"] = True
             if P.fs:
                 curve = rip_cut_fn(row_line["rip"], a, b, P)
                 if smooth_mask is not old:
