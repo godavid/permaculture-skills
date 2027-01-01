@@ -410,6 +410,21 @@ def centre_pieces(parts, budget, ident, *, fewest=False):
     return result
 
 
+def survey(boundary, forbidden, dem):
+    """The two footprints and work raster measured by the drawing tool."""
+    return (hashlib.sha256(shapely.normalize(boundary).wkb).hexdigest(),
+            hashlib.sha256(shapely.normalize(forbidden).wkb).hexdigest() if not forbidden.is_empty else None,
+            sha(dem))
+
+
+def check_survey(m, site, spacing):
+    boundary, exclude, dem = site
+    if m["boundary_sha256"] != boundary or m["exclude_sha256"] != exclude:
+        raise ValueError("The boundary or exclusions of the geometry check differ.")
+    if not isinstance(m["sha256"], dict) or m["sha256"]["work-dem.tif"] != dem or m["tree_spacing_m"] != spacing:
+        raise ValueError("The terrain or tree spacing of the geometry check differs.")
+
+
 def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=False):
     z, output, incoming, cells = earthwork(t, p, forbidden)
     work_dist = {}
@@ -423,17 +438,12 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
     truth = None
     if "metrics" in p:
         m = read_file(p["metrics"])
-        boundary = hashlib.sha256(shapely.normalize(t.boundary).wkb).hexdigest()
-        exclude = hashlib.sha256(shapely.normalize(forbidden).wkb).hexdigest() if not forbidden.is_empty else None
-        if m["boundary_sha256"] != boundary or m["exclude_sha256"] != exclude:
-            raise ValueError("The boundary or exclusions of the geometry check differ.")
+        check_survey(m, survey(t.boundary, forbidden, t.dem), p["tree_spacing_m"])
         piece = drawing_layers(m, p)
         for k, title in [("rows", "pattern.gpkg"), ("passes", "passes.gpkg")]:
             if k in p and (p[k].rsplit("|", 1)[-1] != k or
                            m["file_sha256"].get(title) != sha(p[k].rsplit("|", 1)[0])):
                 raise ValueError(f"The geometry check belongs to a different line: {k}")
-        if m["sha256"]["work-dem.tif"] != sha(t.dem) or m["tree_spacing_m"] != p["tree_spacing_m"]:
-            raise ValueError("The terrain or tree spacing of the geometry check differs.")
         truth = verified_drawing(m, piece)
     if "earthwork_metrics" in p:
         f = read_file(p["earthwork_metrics"])
