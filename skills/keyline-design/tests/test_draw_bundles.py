@@ -495,6 +495,25 @@ def test_headland_stops_at_exclusion_between_samples(project, l1):
     assert rows[0].bounds[0] >= x + P.turn_area
 
 
+def test_trimmed_segments_separate_the_two_headlands_at_one_exclusion(project):
+    p = project("b")
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    i = len(xy) // 2
+    x, y = (xy[i] + xy[i+1]) / 2
+    gap = box(x - .05, y - 2, x + .05, y + 2)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(gap)
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    labels = []
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [draw_bundles.Status(P.tight, foreign=False)], labels)
+    assert len(rows) == 2 and len(turns) == 4
+    ends = [g for reason, g in draw_bundles._trimmed_segments(field, line, P.step, labels[0][1])
+            if reason == "headland"]
+    assert len(ends) == 4
+    assert all(g.disjoint(gap) for g in rows + turns + ends)
+
+
 def test_between_samples_uses_the_actual_trace():
     field = box(-1, -2, 11, 3).difference(box(4.9, .9, 5.1, 1.1))
     for height, split in [(0, False), (1, True), (2, False)]:
@@ -525,11 +544,14 @@ def test_exclusion_inside_a_foreign_conflict_preserves_l1_end(project):
     x, y = xy[0]
     base.add_to([LineString([(x, y-80), (x, y+80)])], [])
     hole = box(x+.4*P.step, y-2, x+.6*P.step, y+2)
-    field = k.level_geom(box(-220, 10, 220, 490)).difference(hole)
-    ctx = draw_bundles.Environment(p.surface, field, [], P)
-    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [base, draw_bundles.Status(P.tight, foreign=False)], [])
-    assert len(rows) == len(turns) == 1
-    assert rows[0].bounds[0] == pytest.approx(xy[2, 0], abs=.001)
+    field = k.level_geom(box(-220, 10, 220, 490))
+    def layout(area):
+        ctx = draw_bundles.Environment(p.surface, area, [], P)
+        rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [base, draw_bundles.Status(P.tight, foreign=False)], [])
+        assert len(rows) == len(turns) == 1
+        return rows[0], turns[0]
+
+    assert layout(field.difference(hole)) == layout(field)
 
 
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])

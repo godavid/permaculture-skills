@@ -528,6 +528,8 @@ def evaluate_row(ctx, parents, states, labels, previous=None, rips=None, ends=No
 def _free_runs(workable, v, s, p, free):
     """Split free runs at excursions between stations, retaining collisions at both ends."""
     runs = k.runs(free)
+    if not runs:
+        return
     if workable.covers(v):
         yield from runs
         return
@@ -551,6 +553,15 @@ def _free_runs(workable, v, s, p, free):
                 middle = (a + b) // 2
                 stack.extend(((middle, b), (a, middle)))  # left half first
         yield start, end
+
+
+def _trimmed_segments(workable, v, step, lab):
+    """Two headlands facing the same exclusion must stay separate on the map."""
+    s, p = k.resample_again(v, step)
+    for code in CUT_CODES:
+        for start, end in _free_runs(workable, v, s, p, lab == code):
+            if end > start:
+                yield LABEL[code], substring(v, float(s[start]), float(s[end]))
 
 
 def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=None, ends=None):
@@ -2036,13 +2047,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     cut_recs, cut_geoms = [], []
     for kt in bundles:
         for j, v, lab in kt["labels"]:
-            s_, _ = k.resample_again(v, P.step)
-            for code in CUT_CODES:
-                for i0, i1 in k.runs(lab == code):
-                    if i1 > i0:
-                        cut_recs.append({"block_id": kt["id"], "k": -int(j), "reason": LABEL[code],
-                                        "length_m": float(s_[i1] - s_[i0])})
-                        cut_geoms.append(substring(v, float(s_[i0]), float(s_[i1])))
+            for reason, piece in _trimmed_segments(workable, v, P.step, lab):
+                cut_recs.append({"block_id": kt["id"], "k": -int(j), "reason": reason, "length_m": piece.length})
+                cut_geoms.append(piece)
     for bundle_key, code_k, reason, g in infill_cut:
         cut_recs.append({"block_id": bundle_key, "k": code_k, "reason": reason, "length_m": g.length, "infill_row": True})
         cut_geoms.append(g)
