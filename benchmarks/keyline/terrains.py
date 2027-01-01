@@ -9,25 +9,25 @@ import rasterio
 from rasterio.transform import from_origin
 import shapely
 
-E0, N0, SIDE, PAD = 500000.0, 5200000.0, 260, 40
+from reference import BREAKS, E0, N0, PAD, SIDE
 
 
-def one_valley(x, y):
+def one_valley(x, y, change):
     """A valley that falls south and flattens halfway: the textbook keypoint."""
-    fall = np.where(y > 130, (y - 130) * 0.05, (y - 130) * 0.018)
+    fall = np.where(y > change, (y - change) * 0.05, (y - change) * 0.018)
     return 200 + fall + 0.03 * np.abs(x - 130) + 0.0001 * (x - 130) ** 2
 
 
-def two_valleys(x, y):
+def two_valleys(x, y, change):
     """Two unequal valleys with a ridge between them."""
-    fall = np.where(y > 140, (y - 140) * 0.055, (y - 140) * 0.022)
+    fall = np.where(y > change, (y - change) * 0.055, (y - change) * 0.022)
     return 200 + fall + 3.0 * np.sin((x - 15) / 260 * 4 * np.pi) + 0.006 * x
 
 
-def bent_valley(x, y):
+def bent_valley(x, y, change):
     """A valley that turns on its way down, with uneven ground."""
     axis = 130 + 45 * np.sin(y / 260 * np.pi)
-    fall = np.where(y > 120, (y - 120) * 0.045, (y - 120) * 0.02)
+    fall = np.where(y > change, (y - change) * 0.045, (y - change) * 0.02)
     return 200 + fall + 0.0006 * (x - axis) ** 2 + 0.12 * np.sin(x / 23) * np.cos(y / 31)
 
 
@@ -37,7 +37,7 @@ def main(folder):
     for shape in (one_valley, two_valleys, bent_valley):
         out = Path(folder) / shape.__name__
         out.mkdir(parents=True)
-        z = shape(x, y).astype("float32")
+        z = shape(x, y, BREAKS[shape.__name__][0]).astype("float32")
         with rasterio.open(out / "dem.tif", "w", driver="GTiff", width=z.shape[1], height=z.shape[0], count=1,
                            dtype="float32", crs="EPSG:32633", nodata=-9999,
                            transform=from_origin(E0 - PAD, N0 + SIDE + PAD, 1, 1)) as dst:

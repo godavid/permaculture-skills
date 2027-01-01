@@ -8,9 +8,10 @@ if [[ "${1:-}" == "--no-rain" ]]; then RAIN=0; shift; fi
 OUT="${1:-$(mktemp -d)/benchmark}"
 [[ -e "$OUT" ]] && { echo "Error: $OUT exists. Choose a new folder." >&2; exit 1; }
 
+uv run --quiet --no-project --python 3.12 python -B "$HERE/test_reference.py"
 uv run --quiet --no-project --python 3.12 \
   --with "numpy==2.5.5,rasterio==1.5.2,shapely==2.2.0,geopandas==1.2.0,pyogrio==0.13.0" \
-  python "$HERE/terrains.py" "$OUT"
+  python -B "$HERE/terrains.py" "$OUT"
 for site in "$OUT"/*/; do
   echo "== $(basename "$site")" >&2
   # Code 2 means "drawn, but not passed": that belongs in the table.
@@ -19,5 +20,5 @@ for site in "$OUT"/*/; do
     bash "$HERE/../../skills/keyline-simulation/scripts/run.sh" compare_plans "$site/plan" --soil loam --out "$site/rain" >&2
   fi
 done
-uv run --quiet --no-project --python 3.12 python "$HERE/table.py" "$OUT"
+uv run --quiet --no-project --python 3.12 python -B "$HERE/table.py" "$OUT"
 echo "Files: $OUT" >&2
