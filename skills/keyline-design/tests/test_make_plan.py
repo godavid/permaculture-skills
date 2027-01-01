@@ -4,8 +4,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
-from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import geopandas as gpd
@@ -64,6 +62,40 @@ def test_defaults_are_told():
     assert m.answers({"boundary": "a.kml", "machine": "none"})[0]["width"] == m.HAND[0]
 
 
+@pytest.mark.parametrize("spacing, tolerance, expected", [
+    (6.5, 0.5, 6), (6.9, 0.5, 6.4), (7, 0.5, 6.5), (25, 0.5, 12.5), (7, 0.75, 6.25)])
+def test_spacing_between_bundles_fits_the_drawers_limits(tmp_path, spacing, tolerance, expected):
+    project = m.Project(tmp_path)
+    project.set("metrics.row_spacing_tol_m", tolerance)
+    a, _ = m.answers({"boundary": "site.kml", "machine": {"width_m": 6}, "row_spacing_m": spacing})
+    changes = m.plan_settings(project, a, m.RUN_THROUGH, "", a["spacing"])
+    assert changes["bundle__wedge_min_spacing_m"] == pytest.approx(expected)
+
+
+def test_explicit_bundle_spacing_stays_fixed_in_the_wider_plan(tmp_path):
+    project = m.Project(tmp_path)
+    project.fixed.add("bundle.wedge_min_spacing_m")
+    project.set("bundle.wedge_min_spacing_m", 18.5)
+    assert "bundle__wedge_min_spacing_m" not in m.plan_settings(project, {"width": 6}, m.CUT_FOR_WATER, "", 31)
+
+
+def test_oversize_spacing_tolerance_still_allows_a_wider_plan(tmp_path):
+    project = m.Project(tmp_path)
+    project.set("metrics.row_spacing_tol_m", 0.6)
+    narrow, wide = [m.plan_settings(project, {"width": 6}, m.CUT_FOR_WATER, "", spacing)
+                    for spacing in (6.5, 12.5)]
+    assert narrow["bundle__wedge_min_spacing_m"] == 6
+    assert wide["bundle__wedge_min_spacing_m"] == 6.5
+
+
+@pytest.mark.parametrize("tolerance", [-0.5, "0.5", True, float("nan")])
+def test_spacing_tolerance_must_be_a_nonnegative_number(tmp_path, tolerance):
+    project = m.Project(tmp_path)
+    project.set("metrics.row_spacing_tol_m", tolerance)
+    with pytest.raises(m.SiteError, match="row_spacing_tol_m"):
+        m.plan_settings(project, {"width": 6}, m.CUT_FOR_WATER, "", 6.5)
+
+
 def test_avoid_needs_a_margin_for_lines(tmp_path):
     land = shapely.box(E0, N0, E0 + 200, N0 + 200)
     road = gpd.GeoDataFrame(geometry=[shapely.LineString([(E0 + 50, N0), (E0 + 50, N0 + 200)])], crs=CRS)
@@ -113,6 +145,9 @@ def test_whole_run(tmp_path):
     code = m.main([str(site(tmp_path)), "--out", str(out), "--workers", "2"])
     assert code == 0
     s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"))
+    prepared = json.loads((out / "base/report/01-prepare.json").read_text(encoding="utf-8"))
+    assert any("edge of the working grid" in w for w in prepared["warning"])
+    assert set(prepared["warning"]) <= set(s["warnings"])
     chosen = next(p for p in s["plans"] if p["id"] == s["recommended"])
     assert chosen["ok"] and chosen["min_radius_m"] >= 4
     # Every published row lies on the land, in both the phone file and the GIS file.
@@ -134,17 +169,22 @@ def test_whole_run(tmp_path):
     assert (out / "result" / f"{chosen['family']}-stakes.csv").exists()
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
+    assert "Target spacing" in page and "Closest rows" in page
+    assert "Within target / unmeasured" in page and "shares of the workable area" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3
     for p in s["plans"]:    # the shares come from the measured pieces, also where rows were cut
         assert p["measured_m"] > 0.6 * p["length_m"] and 0 <= p["risk_share"] <= 1
+        layout = p["layout"]
+        assert sum(v for k, v in layout.items() if k.endswith("_share")) == pytest.approx(1)
+        assert layout["from_guides_m"] <= p["length_m"] + 0.001
     # A second run never overwrites the first.
     assert m.main([str(tmp_path / "site.json"), "--out", str(out)]) == 1
 
 
 def test_no_process_starts_while_a_thread_reads_maps(tmp_path, monkeypatch):
     """Both sides hold the same lock: on macOS a fork during a GDAL call can hang the child."""
-    project = SimpleNamespace(folder=tmp_path, gdal=threading.Lock())
+    project = m.Project(tmp_path)
     held = []
 
     class Process(subprocess.Popen):

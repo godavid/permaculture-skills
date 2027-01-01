@@ -229,7 +229,15 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Rows", lambda p: f"{p['rows']}"),
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
-              ("Row spacing", lambda p: f"{p['spacing_m']:g} m"),
+              ("Target spacing", lambda p: f"{p['spacing_m']:g} ± {p['layout']['tolerance_m']:g} m"),
+              ("Within target / unmeasured",
+               lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
+              ("Closest rows, including tips",
+               lambda p: f"{p['layout']['closest_m']:.2f} m" if p["layout"]["closest_m"] is not None
+               else f"no pair within {2 * p['spacing_m']:g} m"),
+              ("Rows from selected guides", lambda p: f"{p['layout']['from_guides_m']:,.0f} m"),
+              ("Points with no row group", lambda p: ", ".join(p["layout"]["unused_points"]) or "none"),
+              ("Row strips / headlands", lambda p: f"{p['covered']:.1%} / {p['turning']:.1%}"),
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
                lambda p: f"{p['min_radius_m']:.1f} m radius" if p["min_radius_m"] < 1e4 else "straight"),
@@ -245,7 +253,17 @@ def compare(plans, subsoiling, limit, limits_changed):
     files = "".join("<td>" + "<br>".join(f'<a href="{escape(f)}">{escape(f)}</a>' for f in p["files"]) + "</td>"
                     for p in plans)
     return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
-            f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>")
+            f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>"
+            "<p>Spacing includes neighbouring groups. The percentages within target and unmeasured refer to "
+            "total row length. A place is within target "
+            "when at least one side is measured and every measured side fits. We look for facing rows within twice "
+            "the target and ignore gaps above the target that cross more than 0.5 m of excluded ground. "
+            "Unmeasured means neither side gives a usable gap. The minimum distance still includes tips and "
+            "rows across paths.</p>"
+            "<p>Row strips and headlands are shares of the workable area. The water checks use all measured "
+            "length, including any plough passes between rows.</p>"
+            "<p>A selected point can guide a group without a row passing through the point. "
+            "Other groups follow additional contours.</p>")
 
 
 def page(s, svg, width, height):
