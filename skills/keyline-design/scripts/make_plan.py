@@ -516,6 +516,8 @@ def draw(project, a, family, rule, style):
     # Step 04 must still match the base project at precheck. The option then redraws its guides.
     skew = settings.pop("guidelines__skew_pct", None)
     name = family + (f"-{style}" if style else "") + ("-graded" if skew is not None else "")
+    if family == "water" and "block__max_offset_shift_m" in rule:
+        name += "-narrow"
     config = project.write(f"config/{name}.toml", **settings)
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
     if skew is not None:
@@ -686,7 +688,7 @@ def layout_checks(project, plan):
 
 
 def draw_all(project, a, workers):
-    """Try smoother styles where none passed, then one optional water trial with a sloping guide."""
+    """Try smoother styles where none passed, then test the water layout on a sloping guide."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
@@ -718,6 +720,29 @@ def draw_all(project, a, workers):
             "This is an experiment on the guide surface. The slope along an actual row can differ."
             + (" The trial produced no drawing." if not trial.get("rows") else "")
             + (" " + trial["skip_reason"] if "skip_reason" in trial else ""))
+        # A graded drawing can meet the water limit but miss a turn or a headland.
+        # Only spend another drawing when no standard layout can be recommended.
+        if (not trial["ok"] and trial.get("rows") and trial["risk_share"] <= TOO_RISKY
+                and not any(r["ok"] and r["risk_share"] <= TOO_RISKY for r in results)
+                and "block.max_offset_shift_m" not in project.fixed
+                and k.value(project.config, "bundle.no_headland_beside_foreign_row")
+                and k.value(project.config, "pattern.headland_multiplier") > 0
+                and k.value(project.config, "block.max_offset_shift_m") > 2 * a["spacing"]):
+            style = water["style"]
+            if not style.endswith("fitted"):
+                style = f"{style}-fitted" if style else "fitted"
+            limit = 2 * a["spacing"]
+            narrow = draw(project, a, "water", dict(rule, block__max_offset_shift_m=limit), style)
+            if not narrow.get("rows"):
+                narrow["skip_reason"] = "The narrower groups produced no drawing."
+            elif not narrow["ok"] or not math.isfinite(narrow["risk_share"]) or narrow["risk_share"] > TOO_RISKY:
+                narrow["skip_reason"] = "The narrower groups did not pass both the row checks and the water limit."
+            results.append(narrow)
+            project.reasons.append(
+                f"{trial['id']} met the water limit but failed a row check. No layout passed both checks. "
+                f"For {narrow['id']} we limited offsets to two row spacings ({limit:g} m) on each side "
+                "and tried local repairs with the same grade and machine limits."
+                + (" " + narrow["skip_reason"] if "skip_reason" in narrow else ""))
     return results
 
 
