@@ -1,0 +1,171 @@
+import csv
+import hashlib
+import json
+import re
+
+import pytest
+from shapely import LineString
+
+import common as k
+import plan_io
+from plan_folder import finished_plan
+
+
+def line(y, x0=0.0, x1=120.0):
+    return LineString([(x0, y), (x1, y)])
+
+
+def files(folder):
+    return {str(f.relative_to(folder)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+def edit_summary(folder, **changes):
+    file = folder / "result" / "plan.json"
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), **changes}), encoding="utf-8")
+
+
+def test_numbers_follow_bundle_k_and_piece(project):
+    rows = {"K10": [line(300), line(325), line(350)],
+            "K2": [line(100), line(150, 0, 50), line(150, 70, 120), line(125)]}
+    folder = finished_plan(project("a"), rows, k={"K10": [1, -1, 0], "K2": [1, -1, -1, 0]})
+    plan = plan_io.load(folder)
+    assert list(plan.rows.columns) == ["row_no", "id", "block_id", "mode", "k", "length_m", "geometry"]
+    assert plan.rows.row_no.tolist() == [1, 2, 3, 4, 5, 6, 7]
+    # As text K10 sorts before K2 and "+1" before "-1": the numbers must not follow the text.
+    assert plan.rows.id.tolist() == ["K2-k-1", "K2-k-1.2", "K2-k0", "K2-k+1", "K10-k-1", "K10-k0", "K10-k+1"]
+    assert plan.rows.id.tolist() != sorted(plan.rows.id)
+    assert plan.rows.geometry.iloc[1].equals(k.level_geom(line(150, 70, 120)))
+    assert plan.rows.crs.to_epsg() == 23700
+
+
+def test_same_folder_gives_same_numbers_and_fingerprint(project):
+    p = project("a")
+    folder = finished_plan(p, {"K1": [line(100), line(125)], "K2": [line(300)]})
+    first, again = plan_io.load(folder), plan_io.load(folder)
+    assert first.rows.id.tolist() == again.rows.id.tolist()
+    assert re.fullmatch(r"[0-9a-f]{12}", first.fingerprint)
+    assert first.fingerprint == again.fingerprint
+    finished_plan(p, {"K1": [line(100), line(126)], "K2": [line(300)]})
+    assert plan_io.load(folder).fingerprint != first.fingerprint
+
+
+def test_trees_on_a_12_m_row(project):
+    folder = finished_plan(project("a"), [line(100, 10, 22), line(125, 0, 4)])
+    plan = plan_io.load(folder)
+    trees = plan.trees()
+    assert list(trees.columns) == ["row_no", "row", "tree", "x", "y", "lon", "lat"]
+    first = trees[trees.row_no == 1]
+    assert first.row.tolist() == ["K1-k0"] * 3 and first.tree.tolist() == [1, 2, 3]
+    east, north = k.level_coords(10.0, 100.0)
+    assert first.x.tolist() == pytest.approx([east, east + 5, east + 10])
+    assert first.y.tolist() == pytest.approx([north] * 3)
+    assert trees[trees.row_no == 2].tree.tolist() == [1]
+    assert trees.lon.between(5, 35).all() and trees.lat.between(40, 55).all()
+
+
+def test_subsoiling_has_no_trees(project):
+    folder = finished_plan(project("a"), [line(100)], use="subsoiling")
+    plan = plan_io.load(folder)
+    assert plan.use == "subsoiling"
+    assert plan.trees().empty
+    assert list(plan.trees().columns) == ["row_no", "row", "tree", "x", "y", "lon", "lat"]
+
+
+def test_failed_plan_needs_draft(project):
+    folder = finished_plan(project("a"), [line(100)], ok=False)
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder, "long")
+    assert error.value.code == 2
+    plan = plan_io.load(folder, "long", draft=True)
+    assert (plan.ok, plan.draft, plan.name) == (False, True, "draft-long")
+    assert plan.label.startswith("DRAFT ")
+
+
+def test_passed_plan_is_no_draft_even_when_asked(project):
+    folder = finished_plan(project("a"), [line(100)])
+    plan = plan_io.load(folder, draft=True)
+    assert (plan.ok, plan.draft, plan.name, plan.family, plan.id) == (True, False, "long", "long", "long")
+    assert plan.label == "Test site – Long rows"
+    assert plan.summary["recommended"] == "long" and plan.info["config"] == "config/long.toml"
+    assert plan.tree_spacing_m == 5.0 and plan.use == "silvopasture"
+    assert plan.folder == folder
+    assert plan.boundary.equals(k.synthetic_boundary())
+
+
+def test_absent_layers_are_empty(project):
+    plan = plan_io.load(finished_plan(project("a"), [line(100)]))
+    assert len(plan.passes) == 0 and len(plan.do_not_rip) == 0
+    assert plan.passes.geometry.empty and plan.do_not_rip.crs == plan.rows.crs
+
+
+def test_present_layers_are_read(project):
+    folder = finished_plan(project("a"), [line(100), line(125)], passes=[line(112)],
+                           do_not_rip=[line(100, 40, 60), line(125, 10, 20)], level_m=123.5,
+                           settings={"pattern.row_spacing_m": 18.0})
+    plan = plan_io.load(folder)
+    assert plan.passes.id.tolist() == ["m0001"] and plan.passes.length.tolist() == pytest.approx([120.0])
+    assert len(plan.do_not_rip) == 2
+    assert k.value(plan.config, "pattern.row_spacing_m") == 18.0
+    guides = k.read_gpkg(folder / "plans/long/pattern.gpkg", "guideline_lines")
+    assert guides.id.tolist() == ["K1"] and guides.level_m.tolist() == [123.5]
+
+
+def test_a_second_family_adds_a_plan(project):
+    p = project("a")
+    finished_plan(p, [line(100)])
+    folder = finished_plan(p, [line(200), line(225)], family="water", ok=False)
+    assert plan_io.load(folder).id == "long"
+    assert len(plan_io.load(folder, "water", draft=True).rows) == 2
+    assert [x["id"] for x in plan_io.load(folder).summary["plans"]] == ["long", "water"]
+
+
+def test_error_codes(project, tmp_path):
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(tmp_path)
+    assert error.value.code == 1 and "plan.json" in str(error.value)
+    folder = finished_plan(project("a"), [line(100)])
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder, "wide")
+    assert error.value.code == 1 and "long" in str(error.value)
+    (folder / "plans/long/pattern.gpkg").unlink()
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder)
+    assert error.value.code == 1
+    edit_summary(folder, recommended=None)
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder)
+    assert error.value.code == 2
+    edit_summary(folder, sketch=True, plans=[])
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder)
+    assert error.value.code == 2
+
+
+def test_main_prints_and_writes_the_numbers(project, capsys):
+    folder = finished_plan(project("a"), {"K10": [line(300)], "K2": [line(100, 0, 12), line(125)]})
+    before = files(folder)
+    assert plan_io.main([str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert out.index("K2-k0") < out.index("K2-k+1") < out.index("K10-k0")
+    with open(folder / "result" / "long-row-numbers.csv", newline="", encoding="utf-8") as f:
+        table = list(csv.reader(f))
+    assert table[0] == ["row_no", "row", "bundle", "k", "length_m", "trees"]
+    assert table[1:] == [["1", "K2-k0", "K2", "0", "12.00", "3"], ["2", "K2-k+1", "K2", "1", "120.00", "25"],
+                         ["3", "K10-k0", "K10", "0", "120.00", "25"]]
+    after = files(folder)
+    assert {name: after[name] for name in before} == before
+    assert set(after) - set(before) == {"result/long-row-numbers.csv"}
+
+
+def test_main_out_and_exit_codes(project, capsys, tmp_path):
+    folder = finished_plan(project("a"), [line(100)], family="water", ok=False)
+    assert plan_io.main([str(folder), "--plan", "water"]) == 2
+    assert capsys.readouterr().err.startswith("Error: ")
+    assert plan_io.main([str(folder), "--plan", "nothing"]) == 1
+    assert capsys.readouterr().err.startswith("Error: ")
+    assert plan_io.main([str(folder), "--plan", "water", "--draft", "--out", str(tmp_path / "field")]) == 0
+    assert (tmp_path / "field" / "draft-water-row-numbers.csv").is_file()
+    assert "DRAFT" in capsys.readouterr().out
+    a = plan_io.parser("A field tool.").parse_args(["somewhere"])
+    assert (a.folder, a.plan, a.draft, a.out) == ("somewhere", None, False, None)
