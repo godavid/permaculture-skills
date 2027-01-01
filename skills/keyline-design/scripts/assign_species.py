@@ -52,10 +52,6 @@ FIELDS = {"plan", "fingerprint", "species", "rows", "default"}
 ROW_KEY = re.compile(r"([1-9][0-9]{0,5})(?:-([1-9][0-9]{0,5}))?")
 
 
-def refuse(message):
-    return PlanError(message, 1)
-
-
 def _no_duplicates(pairs):
     found = {}
     for key, value in pairs:
@@ -67,12 +63,12 @@ def _no_duplicates(pairs):
 
 def _pattern(value, where, species):
     if not (isinstance(value, list) and value and all(isinstance(code, str) for code in value)):
-        raise refuse(f'The pattern of "{where}" must be a list of species codes with at least one entry '
-                     '("-" leaves a position empty).')
+        raise PlanError(f'The pattern of "{where}" must be a list of species codes with at least one entry '
+                        '("-" leaves a position empty).')
     for code in value:
         if code != "-" and code not in species:
-            raise refuse(f'The pattern of "{where}" holds the unknown species code "{code}". '
-                         'The codes of "species" are: ' + ", ".join(sorted(species)) + ".")
+            raise PlanError(f'The pattern of "{where}" holds the unknown species code "{code}". '
+                            'The codes of "species" are: ' + ", ".join(sorted(species)) + ".")
     return value
 
 
@@ -86,59 +82,60 @@ def read_assignment(file, plan):
     try:
         content = json.loads(file.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates)
     except (OSError, ValueError) as error:
-        raise refuse(f"{file} cannot be read: {error}") from None
+        raise PlanError(f"{file} cannot be read: {error}") from None
     if not isinstance(content, dict):
-        raise refuse(f"{file} must hold one JSON object; --template writes a starting file.")
+        raise PlanError(f"{file} must hold one JSON object; --template writes a starting file.")
     for field in content:
         if field not in FIELDS:
-            raise refuse(f'Unknown field "{field}" in {file}. The fields are: ' + ", ".join(sorted(FIELDS)) + ".")
+            raise PlanError(f'Unknown field "{field}" in {file}. The fields are: ' + ", ".join(sorted(FIELDS)) + ".")
     for field in ("plan", "fingerprint", "species", "rows"):
         if field not in content:
-            raise refuse(f'{file} lacks the field "{field}".')
+            raise PlanError(f'{file} lacks the field "{field}".')
     if content["plan"] not in (plan.family, plan.id):
-        raise refuse(f'The file is for the plan "{content["plan"]}", but this is the plan "{plan.family}".')
+        raise PlanError(f'The file is for the plan "{content["plan"]}", but this is the plan "{plan.family}".')
     if content["fingerprint"] != plan.fingerprint:
-        raise refuse(f'The fingerprint of the file ("{content["fingerprint"]}") is not that of this drawing '
-                     f'("{plan.fingerprint}"): the plan was redrawn, so the row numbers moved. '
-                     "Write a new file with --template and assign the rows again.")
+        raise PlanError(f'The fingerprint of the file ("{content["fingerprint"]}") is not that of this drawing '
+                        f'("{plan.fingerprint}"): the plan was redrawn, so the row numbers moved. '
+                        "Write a new file with --template and assign the rows again.")
 
     species = content["species"]
     if not (isinstance(species, dict) and species):
-        raise refuse('"species" must be an object with at least one code, such as {"QR": {"name": "Quercus robur"}}.')
+        raise PlanError('"species" must be an object with at least one code, '
+                        'such as {"QR": {"name": "Quercus robur"}}.')
     for code, entry in species.items():
         if code == "-" or not code or code != code.strip():
-            raise refuse(f'"{code}" cannot be a species code: a code is not empty, has no space around it, '
-                         'and "-" means an empty position.')
+            raise PlanError(f'"{code}" cannot be a species code: a code is not empty, has no space around it, '
+                            'and "-" means an empty position.')
         if not (isinstance(entry, dict) and set(entry) == {"name"}
                 and isinstance(entry["name"], str) and entry["name"].strip()):
-            raise refuse(f'The species "{code}" needs a name and nothing else: {{"name": "<botanical name>"}}.')
+            raise PlanError(f'The species "{code}" needs a name and nothing else: {{"name": "<botanical name>"}}.')
         if plan_io.CONTROL.search(code + entry["name"]):
-            raise refuse(f'The code or the name of the species "{code}" holds a control character.')
+            raise PlanError(f'The code or the name of the species "{code}" holds a control character.')
 
     rows = content["rows"]
     if not isinstance(rows, dict):
-        raise refuse('"rows" must be an object of row numbers or ranges and their patterns, '
-                     'such as {"1-4": ["QR", "-"]}.')
+        raise PlanError('"rows" must be an object of row numbers or ranges and their patterns, '
+                        'such as {"1-4": ["QR", "-"]}.')
     count = len(plan.rows)
     patterns, named_by = {}, {}
     for key, value in rows.items():
         match = ROW_KEY.fullmatch(key)
         if not match or int(match[2] or match[1]) < int(match[1]):
-            raise refuse(f'"{key}" is not a row number or a range of row numbers, such as "7" or "1-4".')
+            raise PlanError(f'"{key}" is not a row number or a range of row numbers, such as "7" or "1-4".')
         pattern = _pattern(value, key, species)
         for no in range(int(match[1]), int(match[2] or match[1]) + 1):
             if no > count:
-                raise refuse(f'"{key}" names row {no}, but the plan has {count} rows (1 to {count}).')
+                raise PlanError(f'"{key}" names row {no}, but the plan has {count} rows (1 to {count}).')
             if no in patterns:
-                raise refuse(f'The file assigns row {no} twice: "{named_by[no]}" and "{key}".')
+                raise PlanError(f'The file assigns row {no} twice: "{named_by[no]}" and "{key}".')
             patterns[no], named_by[no] = pattern, key
     missing = [no for no in range(1, count + 1) if no not in patterns]
     if "default" in content:
         default = _pattern(content["default"], "default", species)
         patterns.update({no: default for no in missing})
     elif missing:
-        raise refuse(f"No species for row{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))}, "
-                     'and the file has no "default" pattern.')
+        raise PlanError(f"No species for row{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))}, "
+                        'and the file has no "default" pattern.')
     return {code: entry["name"] for code, entry in species.items()}, patterns
 
 
@@ -149,9 +146,9 @@ def write_template(file, plan):
         with open(file, "x", encoding="utf-8") as f:    # "x": an existing file is never overwritten
             f.write(json.dumps(content, indent=1) + "\n")
     except FileExistsError:
-        raise refuse(f"{file} exists already and is not overwritten. Give another name.") from None
+        raise PlanError(f"{file} exists already and is not overwritten. Give another name.") from None
     except OSError as error:
-        raise refuse(f"{file} cannot be written: {error}") from None
+        raise PlanError(f"{file} cannot be written: {error}") from None
     print(f"{plan.label} (drawing {plan.fingerprint}): template with {len(plan.rows)} rows: {file}")
     print('Fill in "species" ({"QR": {"name": "Quercus robur"}}) and a pattern for every row (["QR", "-"]: '
           'repeated from tree 1, "-" leaves a position empty). Rows can be joined to ranges ("1-4"), '
@@ -169,15 +166,14 @@ def main(argv=None):
     try:
         plan = plan_io.load(a.folder, a.plan, a.draft)
         if plan.use == "subsoiling":
-            raise refuse("This is a subsoiling plan: it has no trees, so there is nothing to assign.")
+            raise PlanError("This is a subsoiling plan: it has no trees, so there is nothing to assign.")
         if a.template is not None:
             write_template(Path(a.template), plan)
             return 0
         names, patterns = read_assignment(Path(a.species), plan)
         trees = plan.trees()
     except PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return plan_io.fail(error)
 
     lines, counts, held_by, empty = [], dict.fromkeys(names, 0), {code: [] for code in names}, 0
     for t in trees.itertuples():
@@ -192,15 +188,14 @@ def main(argv=None):
         lines.append((t.row_no, t.row, t.tree, code, f"{t.x:.2f}", f"{t.y:.2f}", f"{t.lon:.7f}", f"{t.lat:.7f}"))
     planting = [(code, names[code], counts[code], " ".join(map(str, held_by[code]))) for code in sorted(names)]
 
-    out = Path(a.out) if a.out else plan.folder / "result"
+    out = plan.out_folder(a.out)
     targets = (out / f"{plan.name}-species.csv", out / f"{plan.name}-planting-list.csv")
     try:
         plan_io.write_files(out, {
             targets[0].name: plan_io.csv_text([["row_no", "row", "tree", "species", "x", "y", "lon", "lat"], *lines]),
             targets[1].name: plan_io.csv_text([["species", "name", "trees", "rows"], *planting])})
     except PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return plan_io.fail(error)
 
     print(f"{plan.label} (drawing {plan.fingerprint})")
     if plan.draft:

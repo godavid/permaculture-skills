@@ -117,7 +117,7 @@ def read_species(folder, name, trees):
 
     Input: folder with `<name>-species.csv` and `<name>-planting-list.csv`, trees (Plan.trees()).
     Output: None when there is no species file; else (codes, names): the code of every tree in the
-    order of `trees` ("" = left empty) and {code: name}. Raises PlanError(…, 1) for unreadable
+    order of `trees` ("" = left empty) and {code: name}. Raises PlanError for unreadable
     files and for positions that are not the plan's.
     """
     file, listing = folder / f"{name}-species.csv", folder / f"{name}-planting-list.csv"
@@ -134,14 +134,13 @@ def read_species(folder, name, trees):
                          for r in csv.DictReader(f)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as error:
         raise PlanError(f"The species files in {folder} cannot be read ({error!r}). {file.name} needs the columns "
-                        "row_no,row,tree,species,x,y,lon,lat and the planting list species,name,trees,rows.",
-                        1) from None
+                        "row_no,row,tree,species,x,y,lon,lat and the planting list species,name,trees,rows.") from None
     keys = list(zip(trees.row_no.tolist(), trees.tree.tolist(), trees.x.tolist(), trees.y.tolist()))
     if len(found) != len(keys) or any(
             (no, tree) not in found or not math.dist(found[no, tree][1:], (x, y)) <= TOLERANCE_M    # also a NaN
             for no, tree, x, y in keys):
         raise PlanError(f"The species in {file} belong to another drawing of this plan: their tree positions are "
-                        "not the plan's. Assign the species again, then draw.", 1)
+                        "not the plan's. Assign the species again, then draw.")
     return [found[no, tree][0] for no, tree, _, _ in keys], names
 
 
@@ -312,7 +311,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.paper.upper() not in PAPER:
-            raise PlanError(f'No paper "{a.paper}". Use one of: {", ".join(PAPER)}.', 1)
+            raise PlanError(f'No paper "{a.paper}". Use one of: {", ".join(PAPER)}.')
         given = None        # the N of --scale
         if a.scale is not None:
             try:
@@ -320,7 +319,7 @@ def main(argv=None):
             except ValueError:
                 given = math.nan
             if not (math.isfinite(given) and given > 0):
-                raise PlanError(f'--scale needs a number above 0, for example 500 for 1:500; got "{a.scale}".', 1)
+                raise PlanError(f'--scale needs a number above 0, for example 500 for 1:500; got "{a.scale}".')
 
         plan = plan_io.load(a.folder, a.plan, a.draft)
         trees = plan.trees()
@@ -358,7 +357,7 @@ def main(argv=None):
                            * max(1.0, (bounds[3] - bounds[1]) * 1000.0 / n / map_h))
             if sheet_count > MAX_SHEETS:
                 raise PlanError(f"The scale 1:{n:g} needs more than {MAX_SHEETS} sheets. --scale is the N of 1:N, "
-                                "for example 500 for 1:500.", 1)
+                                "for example 500 for 1:500.")
             found = windows(bounds, map_w * n / 1000.0, map_h * n / 1000.0, OVERLAP_MM * n / 1000.0)
             return size, f"{name} {'portrait' if portrait else 'landscape'}", n, found
 
@@ -377,17 +376,16 @@ def main(argv=None):
                      for name in PAPER for up in (False, True) if fits(name, up)]
             raise PlanError(f"The legend does not fit beside the map on {paper}. "
                             + (f"It fits with: {', '.join(holds)}." if holds
-                               else "No paper size holds it: assign fewer species."), 1)
+                               else "No paper size holds it: assign fewer species."))
         kind = "ripping plan" if plan.use == "subsoiling" else "planting drawing"
         title = escape(f"{plan.label} – {kind} 1:{scale:g}")
-        target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-planting.html"
+        target = plan.out_folder(a.out) / f"{plan.name}-planting.html"
         plan_io.write_files(target.parent, {
             target.name: f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
                          f"<style>@page{{size:{size[0]}mm {size[1]}mm;margin:0}}\n{CSS}</style></head>\n<body>\n"
                          + "\n".join(sheets) + "\n</body></html>\n"})
     except PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return plan_io.fail(error)
     print(f"{plan.label}: scale 1:{scale:g} on {paper}, {len(sheets)} sheet{'' if len(sheets) == 1 else 's'}.")
     if species is None and len(trees):
         print("Species are not assigned: the trees are plain dots.")

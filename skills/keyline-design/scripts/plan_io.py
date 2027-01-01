@@ -70,10 +70,16 @@ class PlanError(Exception):
     """The tool cannot do its work. `code` is the exit code: 1 unreadable input or unwritable output,
     2 no usable plan."""
 
-    def __init__(self, message, code):
+    def __init__(self, message, code=1):
         # The message can quote a file: no control sequence of it reaches the terminal.
         super().__init__(CONTROL.sub(lambda m: m[0] if m[0] == "\n" else "?", message))
         self.code = code
+
+
+def fail(error):
+    """Print the PlanError that ends the tool. Output: its exit code."""
+    print(f"Error: {error}", file=sys.stderr)
+    return error.code
 
 
 def parser(description):
@@ -196,13 +202,13 @@ class Plan:
         rows["row_no"] = np.arange(1, len(rows) + 1)
         self.rows = rows[ROW_FIELDS]
 
-    @property
-    def _source(self):
-        return self.folder / "plans" / self.id
+    def out_folder(self, out):
+        """The folder for the output: `out` (--out) when it is given, else the result folder of the run."""
+        return Path(out) if out else self.folder / "result"
 
     def _checked(self, file):
         """The path of a listed file of the plan, with the content that the run measured."""
-        path = self._source / file
+        path = self.folder / "plans" / self.id / file
         try:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError as error:
@@ -327,12 +333,11 @@ def main(argv=None):
         trees = plan.trees().row_no.value_counts()
         table = [(r.row_no, r.id, r.block_id, int(r.k), f"{r.geometry.length:.2f}", int(trees.get(r.row_no, 0)))
                  for r in plan.rows.itertuples()]
-        target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-row-numbers.csv"
+        target = plan.out_folder(a.out) / f"{plan.name}-row-numbers.csv"
         write_files(target.parent, {target.name: csv_text([["row_no", "row", "bundle", "k", "length_m", "trees"],
                                                            *table])})
     except PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return fail(error)
     print(f"{plan.label} (drawing {plan.fingerprint})")
     print(f"{'no':>4}  {'row':<14} {'bundle':<8} {'k':>3} {'length m':>9} {'trees':>6}")
     for no, row, bundle, k, length, count in table:

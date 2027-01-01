@@ -58,6 +58,7 @@ import shapely
 
 import common
 import plan_io
+from plan_io import PlanError
 
 STEP_M = 2.0
 MAX_SAMPLES = 10_000_000      # more is a slip in --step (own convention)
@@ -67,25 +68,21 @@ FIELD_NOTE = ("A height in the terrain model is not a level in the field: the ve
               "every number here. Check the level on site with an instrument before you stake a row.")
 
 
-def bad_input(message):
-    return plan_io.PlanError(message, common.CODE_BAD_INPUT)
-
-
 def open_surface(path, config):
     """A raster in metres in the projection of the plan's configuration, as common.Surface."""
-    if not Path(path).is_file():
-        raise bad_input(f"No raster here: {path}.")
+    if not path.is_file():
+        raise PlanError(f"No raster here: {path}.")
     try:
         surface = plan_io.open_raster(path)
         with rasterio.open(path) as source:
             unit = source.units[0]
     except plan_io.UNREADABLE as error:
-        raise bad_input(f"{path} cannot be read: {error}") from None
+        raise PlanError(f"{path} cannot be read: {error}") from None
     problem = common.crs_error(config, surface.crs, str(path))
     if problem:
-        raise bad_input(problem)
+        raise PlanError(problem)
     if not common.metric_or_unmarked(unit):
-        raise bad_input(f"{path}: the unit of the heights is {unit!r}. Convert them to metres.")
+        raise PlanError(f"{path}: the unit of the heights is {unit!r}. Convert them to metres.")
     return surface
 
 
@@ -105,7 +102,7 @@ def guide_levels(plan):
         guides = common.read_gpkg(path, "guideline_lines")
         return dict(zip(guides["id"].astype(str), guides["level_m"]))
     except plan_io.UNREADABLE as error:
-        raise bad_input(f"{path}|guideline_lines cannot be read: {error}") from None
+        raise PlanError(f"{path}|guideline_lines cannot be read: {error}") from None
 
 
 def sample(surface, line, step):
@@ -124,7 +121,8 @@ def statistics(s, dev, tolerance):
     Statistics use the samples with a height."""
     has = np.isfinite(dev)
     out = {"samples": int(dev.size), "missing_samples": int(dev.size - has.sum()), "max_dev_m": math.nan,
-           "p90_dev_m": math.nan, "mean_abs_dev_m": math.nan, "within_tol_share": math.nan, "worst": None}
+           "p90_dev_m": math.nan, "mean_abs_dev_m": math.nan, "within_tol_share": math.nan, "worst": None,
+           "worst_at_m": math.nan}
     if has.any():
         size = np.abs(dev[has])
         worst = int(np.flatnonzero(has)[np.argmax(size)])
@@ -136,7 +134,7 @@ def statistics(s, dev, tolerance):
 
 
 def rounded(v, digits=4):
-    return round(float(v), digits) if v is not None and math.isfinite(v) else None
+    return round(float(v), digits) if math.isfinite(v) else None
 
 
 def text(v, digits):
@@ -144,17 +142,17 @@ def text(v, digits):
 
 
 def measure(a):
-    """Measure the plan named by the arguments. Output: the report (dict) with the `table` of the
-    CSV rows. Raises plan_io.PlanError."""
+    """Measure the plan named by the arguments. Output: (Plan, the report as a dict, the CSV rows
+    as a list of dicts). Raises PlanError."""
     step = a.step
     if not (math.isfinite(step) and step > 0):
-        raise bad_input("--step must be a length above 0 m.")
+        raise PlanError("--step must be a length above 0 m.")
     plan = plan_io.load(a.folder, a.plan, draft=True)
     if plan.rows.geometry.length.sum() / step > MAX_SAMPLES:
-        raise bad_input(f"--step {step:g} gives more than {MAX_SAMPLES} samples. Use a longer step.")
+        raise PlanError(f"--step {step:g} gives more than {MAX_SAMPLES} samples. Use a longer step.")
     tolerance = a.tolerance if a.tolerance is not None else float(common.value(plan.config, "guidelines.contour_tol_m"))
     if not (math.isfinite(tolerance) and tolerance >= 0):
-        raise bad_input("The tolerance must be a length of 0 m or more.")
+        raise PlanError("The tolerance must be a length of 0 m or more.")
     skew_pct = float(common.value(plan.config, "guidelines.skew_pct"))
     straightness = float(common.value(plan.config, "bundle.straightness_m"))
 
@@ -168,11 +166,11 @@ def measure(a):
         if skew_pct > 0:
             distance_path = raster / "valley-distance.tif"
             if not distance_path.is_file():
-                raise bad_input(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), and the intended "
+                raise PlanError(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), and the intended "
                                 f"fall needs the valley distance: {distance_path} does not exist.")
             distance = open_surface(distance_path, plan.config)
             if not np.isfinite(distance.z).any():
-                raise bad_input(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), but {distance_path} "
+                raise PlanError(f"The plan has a skew of {skew_pct:g} % (guidelines.skew_pct), but {distance_path} "
                                 "holds no valley distance.")
 
     table, rows, groups = [], [], {"guide": [], "offset": []}
@@ -183,7 +181,7 @@ def measure(a):
         if guide:
             planned = levels.get(str(r.block_id))
             if common.has_no_value(planned):
-                raise bad_input(f"The guide row {r.id} (row {r.row_no}) has no level: bundle {r.block_id} has no "
+                raise PlanError(f"The guide row {r.id} (row {r.row_no}) has no level: bundle {r.block_id} has no "
                                 "level_m in the guideline_lines layer of the plan.")
             reference = float(planned)
             if distance is not None:    # read at the points: the two rasters need not share one grid
@@ -197,7 +195,7 @@ def measure(a):
         table.append({"row_no": r.row_no, "row": r.id, "kind": kind, "length_m": text(m["L"], 2),
                       "planned_level_m": text(planned, 3), "max_dev_m": text(f["max_dev_m"], 4),
                       "p90_dev_m": text(f["p90_dev_m"], 4), "mean_abs_dev_m": text(f["mean_abs_dev_m"], 4),
-                      "within_tol_share": text(f["within_tol_share"], 4), "worst_at_m": text(f.get("worst_at_m"), 2)})
+                      "within_tol_share": text(f["within_tol_share"], 4), "worst_at_m": text(f["worst_at_m"], 2)})
         rows.append({"row_no": int(r.row_no), "row": r.id, "kind": kind, "samples": f["samples"],
                      "missing_samples": f["missing_samples"]})
 
@@ -209,7 +207,7 @@ def measure(a):
         summary = {"rows": len(members), "length_m": rounded(sum(L for _, L, *_ in members), 2),
                    "samples": f["samples"], "missing_samples": f["missing_samples"],
                    **{key: rounded(f[key]) for key in ("max_dev_m", "p90_dev_m", "mean_abs_dev_m", "within_tol_share")},
-                   "worst_row_no": None, "worst_at_m": rounded(f.get("worst_at_m"), 2)}
+                   "worst_row_no": None, "worst_at_m": rounded(f["worst_at_m"], 2)}
         if f["worst"] is not None:
             ends = np.cumsum([dev.size for *_, dev, _ in members])
             summary["worst_row_no"] = int(members[int(np.searchsorted(ends, f["worst"], side="right"))][0].row_no)
@@ -219,9 +217,8 @@ def measure(a):
         1 for *_, f in groups["guide"] if f["worst"] is not None and abs(f["max_dev_m"]) > tolerance)
     summaries["guide"]["straightened_on_purpose"] = straightness > 0
 
-    return {
-        "plan": plan.label, "plan_id": plan.id, "name": plan.name, "draft": plan.draft, "drawing": plan.fingerprint,
-        "out": str(Path(a.out) if a.out else plan.folder / "result"),
+    report = {
+        "plan": plan.label, "plan_id": plan.id, "draft": plan.draft, "drawing": plan.fingerprint,
         "surface": shown_path(surface_path, plan.folder),
         "surface_note": ("another raster, given with --dem" if a.dem
                          else "the working DEM, the surface the guides were traced on"),
@@ -253,18 +250,18 @@ def measure(a):
             "of the figures.",
             "Informational only: this report changes no verdict of the plan.",
         ],
-        "table": table,
     }
+    return plan, report, table
 
 
-def print_group(title, summary, table, rows, tolerance, guide):
+def print_group(title, summary, members, tolerance, guide):
     print(title)
     if not summary["rows"]:
         print("  none")
         return
     print(f"  {'no':>4}  {'row':<14} {'length m':>9} {'level m':>9} {'largest m':>10} {'p90 m':>8} {'mean m':>8} "
           f"{'within':>7} {'worst at m':>11} {'no height':>10}")
-    for t, r in zip(table, rows):
+    for t, r in members:
         share = f"{100 * float(t['within_tol_share']):.0f} %" if t["within_tol_share"] else "-"
         print(f"  {t['row_no']:>4}  {t['row']:<14} {t['length_m']:>9} {t['planned_level_m'] or '-':>9} "
               f"{t['max_dev_m'] or '-':>10} {t['p90_dev_m'] or '-':>8} {t['mean_abs_dev_m'] or '-':>8} {share:>7} "
@@ -293,14 +290,13 @@ def main(argv=None):
     ap.add_argument("--step", type=float, default=STEP_M, metavar="M", help="sampling step in metres (default 2)")
     a = ap.parse_args(argv)
     try:
-        report = measure(a)
-        table, out, name = report.pop("table"), Path(report.pop("out")), report.pop("name")
+        plan, report, table = measure(a)
+        out, name = plan.out_folder(a.out), plan.name
         plan_io.write_files(out, {
             f"{name}-level.csv": plan_io.csv_text([CSV_FIELDS, *([t[key] for key in CSV_FIELDS] for t in table)]),
             f"{name}-level.json": json.dumps(report, indent=1)})
-    except plan_io.PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+    except PlanError as error:
+        return plan_io.fail(error)
 
     tolerance, guide = report["tolerance_m"], report["guide"]
     print(f"{report['plan']} (drawing {report['drawing']})")
@@ -315,12 +311,11 @@ def main(argv=None):
         title += f", on the skewed surface (skew {report['skew_pct']:g} %)"
     if guide["straightened_on_purpose"]:
         title += f"; straightened on purpose (bundle.straightness_m = {report['straightness_m']:g}), no contour is intended"
-    pairs = list(zip(table, report["rows"]))
     for kind, heading in (("guide", title), ("offset", "Offset rows: not level by design; departure from the row's "
                                                        "own median height, context only, never counted as "
                                                        "beyond the tolerance")):
-        members = [p for p in pairs if p[0]["kind"] == kind]
-        print_group(heading, report[kind], [t for t, _ in members], [r for _, r in members], tolerance, kind == "guide")
+        members = [(t, r) for t, r in zip(table, report["rows"]) if r["kind"] == kind]
+        print_group(heading, report[kind], members, tolerance, kind == "guide")
     print("The raw contour is not stored: this is the departure from the planned level on the surface, not the "
           "distance from the original contour.")
     print(FIELD_NOTE)

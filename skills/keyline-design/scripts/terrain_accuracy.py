@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 import re
 import sys
 
@@ -123,15 +122,6 @@ def sideways(surface, lines, accuracy, spacing):
                share_undefined=round(float(weights[flat].sum()) / total, 4),
                share_without_terrain=round(float(weights[~known].sum()) / total, 4))
     return out
-
-
-def difference_error(accuracy, relative):
-    """Standard error (m) of the height difference between the two ends of a gradient window.
-
-    `accuracy` is a per-cell error, so two independent ends give sqrt(2) times it; `relative`, when
-    given, already is the error of a height difference.
-    """
-    return math.sqrt(2) * accuracy if relative is None else relative
 
 
 def thresholds(config, noise_pct, difference_m):
@@ -306,7 +296,9 @@ def main(argv=None):
         config = plan.config
         surface = plan_io.open_raster(plan.folder / "raster" / "work-dem.tif")
         window, spacing = common.value(config, "metrics.window_m"), plan.info["spacing_m"]
-        difference_m = difference_error(accuracy, relative)
+        # The error of the height difference between the two ends of the window: `accuracy` is a per-cell error,
+        # so two independent ends give sqrt(2) times it; `relative` already is the error of a difference.
+        difference_m = math.sqrt(2) * accuracy if relative is None else relative
         noise_pct = difference_m / window * 100.0
         tolerance = common.value(config, "guidelines.contour_tol_m")
         report = {
@@ -332,13 +324,12 @@ def main(argv=None):
             "formulas_are": "inference",
             "assumptions": list(ASSUMPTIONS),
         }
-        out = Path(a.out) if a.out else plan.folder / "result"
+        out = plan.out_folder(a.out)
         plan_io.write_files(out, {
             f"{plan.name}-accuracy.json": json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False) + "\n",
             f"{plan.name}-accuracy.md": markdown(report)})
     except plan_io.PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return plan_io.fail(error)
     except plan_io.UNREADABLE as error:
         print(f"Error: the report cannot be made from this folder: {error}", file=sys.stderr)
         return 1

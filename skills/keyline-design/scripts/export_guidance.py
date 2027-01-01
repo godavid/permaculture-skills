@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 import shutil
 import sys
 import warnings
@@ -230,6 +229,16 @@ def transformation(transformer, crs, boundary):
             "not_installed": [operation.name for operation in group.unavailable_operations]}
 
 
+def positions(move):
+    """The datum transformation in words: one or two sentences, for the README and for the screen."""
+    text = [f"WGS84, from {move['from']} with: {move['description']}"
+            + (f" (stated accuracy {move['accuracy_m']} m)." if move["accuracy_m"] is not None else ".")]
+    if not move["best_available"]:
+        text.append("A more accurate transformation exists, but its grid file is not installed: "
+                    + "; ".join(move["not_installed"]) + ".")
+    return text
+
+
 def readme(plan, version, sets, flagged, dropped, cut_rows, move):
     rows, passes, stretches = sets
     ripped_rows = plan.use == "subsoiling"
@@ -294,16 +303,12 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
     if dropped:
         text += ["", "Lines that were not exported"]
         text += [f"  {x['name']} ({x['source']}): {x['reason']}." for x in dropped]
+    where, *better = positions(move)
     text += [
         "",
         "Positions",
-        f"  Latitude and longitude in WGS84, from {move['from']} with: {move['description']}"
-        + (f" (stated accuracy {move['accuracy_m']} m)." if move["accuracy_m"] is not None else "."),
-    ]
-    if not move["best_available"]:
-        text.append("  A more accurate transformation exists, but its grid file is not installed: "
-                    + "; ".join(move["not_installed"]) + ".")
-    text += [
+        f"  Latitude and longitude in {where}",
+        *(f"  {x}" for x in better),
         "",
         "Before you buy or rent a display, ask the dealer: does it import ISOXML 4 guidance curves from USB, and",
         "can it follow one imported curve without creating parallel tracks?",
@@ -325,8 +330,7 @@ def main(argv=None):
         plan = plan_io.load(a.folder, a.plan, a.draft)
         boundary, passes, stretches = plan.boundary, plan.passes, plan.do_not_rip
     except plan_io.PlanError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return error.code
+        return plan_io.fail(error)
     crs = plan.rows.crs
     # One point gets the same longitude and latitude in every output of the skill: the planner's tree
     # table, KML and GPX go through geopandas `to_crs(4326)`, which is this transformer.
@@ -350,15 +354,14 @@ def main(argv=None):
         if inside > 0:
             flagged.append({"name": name, "source": r.id, "row_no": int(r.row_no), "flagged_m": round(inside, 2)})
 
-    def in_id_order(frame):
+    def in_id_order(frame, kind):
         order = sorted(range(len(frame)), key=lambda i: common.natural_key(frame.id.iloc[i]))
-        return [(i, str(frame.id.iloc[j]), frame.geometry.iloc[j]) for i, j in enumerate(order, 1)]
+        return [(f"{mark}{kind}{i:03d}", {"source": str(frame.id.iloc[j])}, frame.geometry.iloc[j])
+                for i, j in enumerate(order, 1)]
 
     rows = guidance_lines(row_sources, zone if cut_rows else None, dropped)
-    ripped = guidance_lines([(f"{mark}PASS{i:03d}", {"source": source}, geometry)
-                             for i, source, geometry in in_id_order(passes)], zone, dropped)
-    kept_clear = guidance_lines([(f"{mark}NORIP{i:03d}", {"source": source}, geometry)
-                                 for i, source, geometry in in_id_order(stretches)], None, [])
+    ripped = guidance_lines(in_id_order(passes, "PASS"), zone, dropped)
+    kept_clear = guidance_lines(in_id_order(stretches, "NORIP"), None, [])
     if not rows:
         print("Error: the plan has no row to export.", file=sys.stderr)
         return common.CODE_CONDITION_FAILED
@@ -370,7 +373,7 @@ def main(argv=None):
     site = f"{mark} {plan.site}".strip()
     srid = f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else None
 
-    target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-guidance"
+    target = plan.out_folder(a.out) / f"{plan.name}-guidance"
     left = target.with_name(f"{plan.family}-guidance")
     stale = plan.draft and left.is_dir()
     new = target.with_name(f".{target.name}.part")    # complete first, then it takes the place of the old folder
@@ -423,11 +426,7 @@ def main(argv=None):
               + ("the row is cut there." if cut_rows else "the row is exported whole, do not rip along it there."))
     for x in dropped:
         print(f"{x['name']} ({x['source']}) is not exported: {x['reason']}.")
-    print(f"Positions: WGS84, from {move['from']} with: {move['description']}"
-          + (f" (stated accuracy {move['accuracy_m']} m)." if move["accuracy_m"] is not None else "."))
-    if not move["best_available"]:
-        print("A more accurate transformation exists, but its grid file is not installed: "
-              + "; ".join(move["not_installed"]) + ".")
+    print("Positions: " + "\n".join(positions(move)))
     print(f"Written: {target} (read README.txt first)")
     return common.CODE_DONE
 
