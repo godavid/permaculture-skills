@@ -22,7 +22,7 @@ fi
 name="${1%.py}"
 shift
 if [[ ! -f "$SCRIPTS/$name.py" ]]; then
-  echo "Error: no such script: $name. Use compare_plans or simulate." >&2
+  echo "Error: no such script: $name. Use compare_plans, rain_matrix or simulate." >&2
   exit 1
 fi
 exec uv run --quiet --script "$SCRIPTS/$name.py" "$@"
