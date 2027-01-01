@@ -83,11 +83,24 @@ def _chart(runs, marks, description):
     return "".join(svg) + "</svg></div>"
 
 
+def _drop_note(p, drop):
+    offset = drop["s_m"] - p.s_m
+    place = ("at the selected point" if abs(offset) < .05 else
+             f"{abs(offset):.1f} m {'uphill' if offset < 0 else 'downhill'} from the selected point")
+    reach = drop["window_m"]
+    return (f'{p.id} · Within {reach / 2:g} m, the largest drop in fitted slope at an eligible sample is '
+            f'{place} ({drop["s_m"]:.1f} m from the valley head). '
+            f'The slopes fitted over {reach:g} m on each side are {drop["above_pct"]:.2f}% above and '
+            f'{drop["below_pct"]:.2f}% below. Positive slopes fall downhill. '
+            'Check the change on site. The planned point stays in place.')
+
+
 def profiles(points, samples, step_m, valleys=()) -> str:
     """One self-contained disclosure per selected valley, using the extended step 03 axes."""
     if points is None or points.empty:
         return ""
     ends = {v["valley_id"]: v["length_m"] + v.get("valley_head_extension_m", 0) for v in valleys}
+    drops = {v["valley_id"]: v.get("A_local_drops", {}) for v in valleys}
     by_valley = {}
     if samples is not None and not samples.empty:
         selected = samples[samples.valley_id.isin(points.valley_id)]
@@ -131,5 +144,11 @@ def profiles(points, samples, step_m, valleys=()) -> str:
                 note += " Points with missing coordinates are omitted."
         else:
             note = f"No elevation samples are available. {summary}"
-        out.append(f'<p style="color:#5b655f;margin:8px 0 16px">{escape(note)}</p></details>')
+        out.append(f'<p style="color:#5b655f;margin:8px 0 16px">{escape(note)}</p>')
+        if runs and not gaps:
+            for _, p in marks:
+                drop = drops.get(valley, {}).get(p.id)
+                if p.type_name == "A" and drop:
+                    out.append(f'<p>{escape(_drop_note(p, drop))}</p>')
+        out.append('</details>')
     return "".join(out)
