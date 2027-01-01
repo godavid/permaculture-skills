@@ -107,6 +107,18 @@ the target minus the spacing tolerance. The gap must still fit the machine. To r
 groups at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
 Check the result again. Fewer rows may fit.
 
+If Water first passes the row checks but its closest pair is below the target minus tolerance,
+the planner also tries **Minimum gap**. This keeps the same target, water rules, guide grade and
+smoothing style. It applies the minimum between groups too. To give the next contour a chance, it
+limits offsets to one spacing either side of a guide and brings the long-row threshold down to at
+most twice the minimum row length. Shorter existing limits and explicit expert settings still apply.
+Setting `bundle.wedge_min_spacing_m` yourself skips this extra trial.
+
+The map includes this alternative only if it passes the row checks, has two or more rows, stays at
+or below 25% risky length and keeps the minimum between **every** pair of finished rows, tips included.
+Gaps can still be wider. A minimum distance between row centrelines does not account for tree growth.
+See `attempts` for any extra trial left out and the reason.
+
 The comparison and each plan's `layout` in `result/plan.json` measure all retained rows together. A sample counts
 as within target if at least one side faces another row and every measured side is within tolerance. A narrow side
 takes precedence over a wide one. Gaps above the target that cross over 0.5 m of excluded ground are ignored.
@@ -120,8 +132,9 @@ row during fitting, in which case the point is in `unused_points`.
 
 ### Check why one drawing survived
 
-The planner tries two styles for each layout. It tries smoother pairs only if neither passes the row
-checks. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
+The planner tries two styles each for Long rows, Water first and Wider alleys. If both styles of a
+layout fail the row checks it tries a smoother pair. Minimum gap uses the selected Water first
+style once. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
 95% to 100% of the longest remaining length it prefers the smaller risky share, then the longer
 drawing. If every drawing fails, the one with the fewest reported problems is a draft.
 
@@ -131,6 +144,12 @@ It leaves the terrain and slope limits unchanged and measures the actual rows ag
 more risky length as a share of the total cannot replace a passing Water first drawing. Set
 `"guidelines.skew_pct": 0` under `expert.settings` to keep the guides level. Any explicit grade,
 including zero, takes precedence. A grade above the site's limits is never tried automatically.
+
+If no usual drawing qualifies and the graded trial meets the water limit but fails the row checks,
+the planner may try the same grade with narrower groups and local repairs. It limits parallel
+offsets to two row spacings on either side of a guide. This extra trial needs a positive headland,
+headland rechecking and a larger, unfixed offset limit. It must pass both checks. Its identifier
+ends in `-narrow`, so the earlier drawings and their measurements stay available.
 
 Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
 means the drawing appears on the map. Only `recommended` identifies the planner's first choice.

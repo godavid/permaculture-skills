@@ -481,6 +481,8 @@ FAMILIES = {
               "More and shorter rows, more turning."),
     "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
              "Fewer trees, less work in the rows."),
+    "gap": ("Minimum gap", "The lower end of the target spacing also applies between groups, including row tips. "
+            "Wider gaps and open ground can remain."),
 }
 FIT = ["--local", "--rim-offset-shift", "--new-turn-area"]
 TIGHT = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=2.0)
@@ -503,7 +505,7 @@ def bundle_gap(width, spacing, tolerance):
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
     tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
-    changes = {**rule, **STYLES[style][0], "bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance)}
+    changes = {"bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance), **rule, **STYLES[style][0]}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -514,6 +516,8 @@ def draw(project, a, family, rule, style):
     # Step 04 must still match the base project at precheck. The option then redraws its guides.
     skew = settings.pop("guidelines__skew_pct", None)
     name = family + (f"-{style}" if style else "") + ("-graded" if skew is not None else "")
+    if family == "water" and "block__max_offset_shift_m" in rule:
+        name += "-narrow"
     config = project.write(f"config/{name}.toml", **settings)
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
     if skew is not None:
@@ -684,7 +688,7 @@ def layout_checks(project, plan):
 
 
 def draw_all(project, a, workers):
-    """Try smoother styles where none passed, then one optional water trial with a sloping guide."""
+    """Try smoother styles where none passed, then test the water layout on a sloping guide."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
@@ -716,13 +720,78 @@ def draw_all(project, a, workers):
             "This is an experiment on the guide surface. The slope along an actual row can differ."
             + (" The trial produced no drawing." if not trial.get("rows") else "")
             + (" " + trial["skip_reason"] if "skip_reason" in trial else ""))
+        # A graded drawing can meet the water limit but miss a turn or a headland.
+        # Only spend another drawing when no standard layout can be recommended.
+        if (not trial["ok"] and trial.get("rows") and trial["risk_share"] <= TOO_RISKY
+                and not any(r["ok"] and r["risk_share"] <= TOO_RISKY for r in results)
+                and "block.max_offset_shift_m" not in project.fixed
+                and k.value(project.config, "bundle.no_headland_beside_foreign_row")
+                and k.value(project.config, "pattern.headland_multiplier") > 0
+                and k.value(project.config, "block.max_offset_shift_m") > 2 * a["spacing"]):
+            style = water["style"]
+            if not style.endswith("fitted"):
+                style = f"{style}-fitted" if style else "fitted"
+            limit = 2 * a["spacing"]
+            narrow = draw(project, a, "water", dict(rule, block__max_offset_shift_m=limit), style)
+            if not narrow.get("rows"):
+                narrow["skip_reason"] = "The narrower groups produced no drawing."
+            elif not narrow["ok"] or not math.isfinite(narrow["risk_share"]) or narrow["risk_share"] > TOO_RISKY:
+                narrow["skip_reason"] = "The narrower groups did not pass both the row checks and the water limit."
+            results.append(narrow)
+            project.reasons.append(
+                f"{trial['id']} met the water limit but failed a row check. No layout passed both checks. "
+                f"For {narrow['id']} we limited offsets to two row spacings ({limit:g} m) on each side "
+                "and tried local repairs with the same grade and machine limits."
+                + (" " + narrow["skip_reason"] if "skip_reason" in narrow else ""))
     return results
 
 
+def gap_trial(project, a, water):
+    """Try one narrower set of parallel rows when the Water first layout misses the requested gap."""
+    if not water or not water["ok"] or "bundle.wedge_min_spacing_m" in project.fixed:
+        return None
+    layout = water["layout"]
+    minimum = a["spacing"] - layout["tolerance_m"]
+    if layout["closest_m"] is None or layout["closest_m"] >= minimum or minimum < a["width"]:
+        return None
+    # Give a new contour a chance after one offset on either side. Include shorter
+    # guides in the first pass without changing the minimum length of a finished row.
+    rule = dict(water["rule"], bundle__wedge_min_spacing_m=minimum,
+                block__max_offset_shift_m=min(a["spacing"], float(k.value(project.config, "block.max_offset_shift_m"))),
+                bundle__long_row_m=min(float(k.value(project.config, "bundle.long_row_m")),
+                                       2 * float(k.value(project.config, "pattern.min_row_length_m"))))
+    for key in ("block__max_offset_shift_m", "bundle__long_row_m"):
+        if key.replace("__", ".") in project.fixed:
+            rule[key] = float(k.value(project.config, key.replace("__", ".")))
+    trial = draw(project, a, "gap", rule, water["style"])
+    shortfall = minimum - layout["closest_m"]
+    amount = "less than 1 cm" if shortfall < .01 else f"about {shortfall:.2f} m"
+    project.reasons.append(f"The closest pair in Water first missed the minimum by {amount}. "
+                           f"We also tried keeping at least {minimum:g} m between all rows. "
+                           f"The offset limit was {rule['block__max_offset_shift_m']:g} m and the long-row "
+                           f"threshold was {rule['bundle__long_row_m']:g} m.")
+    if not trial["ok"]:
+        trial["skip_reason"] = "The minimum gap trial did not produce a drawing that passed the row checks."
+    elif trial["rows"] < 2:
+        trial["skip_reason"] = "Too few rows to compare spacing in the minimum gap trial."
+    else:
+        trial["layout"] = layout_checks(project, trial)
+        actual = trial["layout"]["closest_m"]
+        if actual is not None and (not math.isfinite(actual) or actual < minimum):
+            trial["skip_reason"] = "The finished rows in the minimum gap trial still come too close."
+        elif not math.isfinite(trial["risk_share"]) or trial["risk_share"] > TOO_RISKY:
+            trial["skip_reason"] = f"The minimum gap trial exceeded {TOO_RISKY:.0%} risky length."
+    return trial
+
+
 def risk_text(share):
-    """Keep a marginal breach of the recommendation limit visible after rounding."""
+    """Do not round away a short stretch or the side of the recommendation limit."""
     text = f"{share:.1%}"
-    return f"over {TOO_RISKY:.0%}" if share > TOO_RISKY and text == f"{TOO_RISKY:.1%}" else text
+    if share > 0 and text == "0.0%":
+        return "under 0.1%"
+    if share != TOO_RISKY and text == f"{TOO_RISKY:.1%}":
+        return f"{'over' if share > TOO_RISKY else 'under'} {TOO_RISKY:.0%}"
+    return text
 
 
 def best(results, reasons=None):
@@ -782,7 +851,7 @@ def recommend(plans):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
     elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
         pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
-                             f"of which {long['risk_share']:.0%} would be too steep or lead water towards a valley."
+                             f"of which {risk_text(long['risk_share'])} would be too steep or lead water towards a valley."
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
         pick = min(passing.values(), key=lambda p: p["risk_share"])
@@ -790,8 +859,8 @@ def recommend(plans):
     if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
-    if pick["risk_share"] >= 0.005:
-        text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
+    if pick["risk_share"] > 0:
+        text += (f" In this plan {risk_text(pick['risk_share'])} of the length is too steep or leads water towards a valley. "
                  "It is marked red on the map: do not rip there.")
     return pick["id"], text
 
@@ -912,13 +981,21 @@ def make(site_file, out, workers, terrain_source="auto"):
         plans = best(results, project.reasons)
         if not plans:
             raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
-        for family in set(FAMILIES) - {p["family"] for p in plans}:
+        for family in sorted(set(FAMILIES) - {"gap"} - {p["family"] for p in plans}):
             error = next((r["error"] for r in results if r["family"] == family and "error" in r), "no row fits")
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
+        for plan in plans:
+            plan["layout"] = layout_checks(project, plan)
+        trial = gap_trial(project, a, next((p for p in plans if p["family"] == "water"), None))
+        if trial:
+            results.append(trial)
+            if "skip_reason" in trial:
+                project.reasons.append(trial["skip_reason"])
+            else:
+                plans.append(trial)
         choice, text = recommend(plans)
         for plan in plans:
             plan["risk_text"] = risk_text(plan["risk_share"])
-            plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:
