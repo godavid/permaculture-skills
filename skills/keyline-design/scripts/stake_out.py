@@ -85,6 +85,7 @@ from shapely.geometry import Point
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import common as k  # noqa: E402
+import stake_clearance  # noqa: E402
 
 MERGE_DIST_M = 0.5          # a crossing closer than this is merged into the regular stake
 SAME_LINE_TOL_M = 0.5  # within this a curved k = 0 row lies on the guideline
@@ -96,6 +97,8 @@ STAKE_HEADER = ["line_id", "seq_no", "x", "y", "z_plan_m"]
 METRICS_BASE = {"line_id", "seq_no", "z_measured"}
 CONFIG_KEYS = ["stakeout.*", "guidelines.skew_pct", "bundle.separate_tree_row_and_rip",
                   "bundle.water_rule_flag_only", "bundle.straightness_m"]
+GAP_KEYS = ["pattern.row_spacing_m", "metrics.row_spacing_tol_m",
+            "bundle.foreign_spacing_in_bundle_build", "bundle.wedge_min_spacing_m"]
 DECISION_KEYS = ["keyline_length", "guideline_directions"]
 CLOSING_NOTES = [
     "Stake out the keyline and every guideline with a level or a laser level "
@@ -261,6 +264,10 @@ def skew_history(cfg, paths, steps, step, bundle):
             # reproduced exactly with the current skew.
             if not matches:
                 values_list = {n: r["value"] for n, r in sheet["config"].items()}
+                for name in GAP_KEYS:
+                    item = sheet["config"].get(name, {})
+                    if "exact" in item:
+                        values_list[name] = float(item["exact"])
                 values_list[key_of] = k.value(cfg, key_of)
                 if k.values_hash(values_list, sheet["decisions"]) != e["config_sha256"]:
                     raise ValueError
@@ -895,6 +902,27 @@ def line_stakes_of(v, stake_spacing, dem, valley_dist, valleys, ridges):
               "verification": verification[i], "chainage_m": float(s[i])}, Point(xy[i])) for i in range(len(s))]
 
 
+def issued_gaps(cfg, paths, pattern, stakes):
+    """Join only rows that have their own stakes. Keep skipped rows on the drawing."""
+    if not any(row["mode"] == k.BUNDLE_MODE for row, _, _ in pattern):
+        return None
+    rows = read_layer(cfg, paths.pattern, "rows")
+    selected = rows[rows["selected"] == 1]
+    places = {str(row["id"]): [] for row, _, skipped in pattern if not skipped}
+    for r, _ in stakes:
+        if r["line_id"] in places:
+            places[r["line_id"]].append((r["x"], r["y"]))
+    try:
+        limits = stake_clearance.limits(cfg, selected)
+        result = stake_clearance.check(selected, limits, {n: shapely.LineString(xy) for n, xy in places.items()})
+        for pair in result["conflicts"]:
+            if pair["planned_m"] < pair["limit_m"] - 1e-6:
+                pair["on_drawing"] = True
+        return result
+    except ValueError as error:
+        return {"unavailable": str(error)}
+
+
 def line_check(v, stakes, stake_spacing):
     """The measurable step 09 conditions for one line: a dict for the report."""
     xy = np.array([[r["x"], r["y"]] for r, _ in stakes])
@@ -1089,6 +1117,7 @@ def main(argv=None):
         line_stakes = line_stakes_of(v, stake_spacing, dem, valley_dist, valleys, ridges)
         stakes += line_stakes
         sum_lines.append(line_check(v, line_stakes, stake_spacing))
+    gaps = issued_gaps(cfg, paths, pattern, stakes)
     coverage_inspection = stake_dem_coverage(stakes, coverage)
     median_coverage = dict(coverage_inspection, examined_count=patterns if coverage is not None else 0)
     if not patterns:
@@ -1235,6 +1264,10 @@ def main(argv=None):
     remarks = [coverage_text, "The coverage check does not judge the whole stretches in between or whether "
                     "the plan is suitable on the ground. Check the levels of the guideline and of the bundle "
                     "guideline, and the source of the valley distance, separately.", *CLOSING_NOTES]
+    report_keys = CONFIG_KEYS
+    if gaps is not None:
+        remarks.append(stake_clearance.note(gaps))
+        report_keys = CONFIG_KEYS + GAP_KEYS
     if field:
         remarks.append("The issued plan coordinates match. Check the actual measuring location separately."
                             if released else "No issued plan coordinates, so the measurement location is not verified.")
@@ -1257,14 +1290,23 @@ def main(argv=None):
         summary["three_column_field_sheet"] = True
     if not a.guidelines and adopted:
         summary["adopted_04_field_sha256"] = adopted
+    settings = k.config_digest(cfg, report_keys)
+    # The writer rounds floats and maps NaN to null. Keep the exact text where
+    # a later field check would otherwise fail to reproduce the config hash.
+    for name in GAP_KEYS:
+        if name in settings:
+            value = settings[name]["value"]
+            if isinstance(value, float) and (not math.isfinite(value) or round(value, 4) != value):
+                settings[name]["exact"] = repr(value)
     k.write_report(cfg, step, {
         "step": step, "code": code, "guidelines_only": bool(a.guidelines),
-        "config": k.config_digest(cfg, CONFIG_KEYS),
+        "config": settings,
+        **({"row_clearance": gaps} if gaps is not None else {}),
         "decisions": {d: k.decision(cfg, d) for d in DECISION_KEYS},
         "lines": sum_lines, "skipped_curved_k0": skipped_items, "field": field,
         "failed": failed, "remarks": remarks,
         "summary": summary})
-    k.update_status(cfg, step, code, input_files, CONFIG_KEYS, DECISION_KEYS, output_files,
+    k.update_status(cfg, step, code, input_files, report_keys, DECISION_KEYS, output_files,
                       summary)
     return code
 

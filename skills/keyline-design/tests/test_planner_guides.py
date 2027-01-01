@@ -25,6 +25,7 @@ def test_skip_unsuitable_automatic_guides_and_explain(tmp_path):
     project = guides(tmp_path, [GOOD, LOOP, CROSS])
     m.choose_directions(project, {})
     assert project.config["decisions"]["guideline_directions"]["value"] == {"KV1": "both"}
+    assert any("Closed loop at KV2." in w for w in project.warnings)
     for skipped in ("KV2", "KV3"):
         assert any(skipped in reason for reason in project.reasons)
 
@@ -125,7 +126,9 @@ def test_issue_the_checked_stakes_only(tmp_path, change, monkeypatch):
     data.to_file(points, layer="stake_points", driver="GPKG")
     csv.write_text("line_id,seq_no,x,y,z_plan_m\nKV1,1,1,2,3\n", encoding="utf-8")
     marks = dict(csv=m.k.file_hash(csv), stake_points=m.k.file_hash(f"{points}|stake_points"))
-    report = dict(code=0, guidelines_only=False, summary=dict(stake_count=1, stakeout_sha256=marks))
+    gaps = dict(rows=2, staked_rows=0, conflicts=[])
+    report = dict(code=0, guidelines_only=False, row_clearance=gaps,
+                  summary=dict(stake_count=1, stakeout_sha256=marks))
     if change != "report":
         (folder / "report/09-stakeout.json").write_text(json.dumps(report), encoding="utf-8")
     if change == "layer":
@@ -146,9 +149,11 @@ def test_issue_the_checked_stakes_only(tmp_path, change, monkeypatch):
     m.stakes(project, {"width": 5}, plan)
     assert plan["stakes_ok"] is (change is None)
     if change is not None:
+        assert "row_clearance" not in plan
         assert "incomplete" in plan["stakes_error"]
     else:
         assert plan["stake_count"] == 1
+        assert plan["row_clearance"] == gaps
         original = csv.read_bytes()
         csv.write_text("edited during another plan", encoding="utf-8")
         points.unlink()
@@ -172,3 +177,16 @@ def test_export_uses_checked_copy_or_stops(tmp_path, name):
     path.unlink()
     with pytest.raises(m.SiteError, match="Cannot copy"):
         m.copy_drawing(source, plan, tmp_path / "missing")
+
+
+def test_gap_note_only_for_a_released_sheet():
+    plan = dict(family="water", files=["water-stakes.csv"], ok=True, stakes_ok=True)
+    note = m.plan_report.gap_note
+    for report in (None, {}, {"unavailable": "bad line"}, {"rows": 2, "staked_rows": 2}):
+        assert "Cannot check" in note(dict(plan, row_clearance=report))
+    plan["row_clearance"] = dict(rows=3, staked_rows=2, conflicts=[])
+    assert "No short gaps" in note(plan)
+    plan["row_clearance"]["conflicts"] = [{"a": "A", "b": "B"}, {"a": "A", "b": "C"}]
+    assert "2 row pairs below the minimum" in note(plan)
+    for status in (dict(files=[]), dict(ok=False), dict(stakes_ok=False)):
+        assert note({**plan, **status}) == "no stakes issued"

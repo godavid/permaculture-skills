@@ -98,3 +98,21 @@ def check(rows, limits, chords, *, allowance=0.):
                 conflicts.append(pair)
     conflicts.sort(key=lambda pair: (pair["a"], pair["b"]))
     return dict(rows=len(rows), staked_rows=len(chords), conflicts=conflicts)
+
+
+def note(report):
+    """Describe the what-if check separately from the validity of the stake sheet."""
+    if (not isinstance(report, dict) or "unavailable" in report or not isinstance(report.get("conflicts"), list)
+            or type(report.get("staked_rows")) is not int):
+        return "Cannot check the gaps between staked rows. Review the drawing and stake positions on site."
+    n = len(report["conflicts"])
+    if n:
+        pairs = "1 row pair" if n == 1 else f"{n} row pairs"
+        if any(p.get("on_drawing") for p in report["conflicts"]):
+            return (f"{pairs} below the minimum gap. At least one pair is already too close on the drawing. "
+                    "Recheck the rows at step 07 before staking.")
+        return (f"Joining the stakes directly would leave {pairs} below the minimum gap. "
+                "Check the affected spans against the planned curves.")
+    if not report["staked_rows"]:
+        return "No row has its own stakes. Follow the planned curves."
+    return "No short gaps found at the planned stake positions. Check turns and any moved stakes on site."
