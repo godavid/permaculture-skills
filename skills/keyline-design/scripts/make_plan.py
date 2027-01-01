@@ -297,6 +297,7 @@ class Project:
         self.reasons = []
         self.warnings = []
         self.checked_stakes = {}
+        self.reference_args = ()
         self.fixed = set()    # settings that the expert fixed
         # Plans are drawn on several threads. On macOS a process started while another thread is inside
         # GDAL can hang for ever in PROJ's fork handler, so only one of the two may happen at a time.
@@ -991,7 +992,31 @@ def expert_choices(expert):
     return expert
 
 
-def make(site_file, out, workers, terrain_source="auto"):
+def keep_reference(path, data):
+    """Keep the same local comparison surface for the first check and each stake sheet."""
+    source = Path(path)
+    if not source.is_file():
+        raise SiteError(f"--reference needs a local GeoTIFF: {source}")
+    try:
+        # Refuse a sidecar-dependent grid before copying the main file alone.
+        with rasterio.open(source, driver="GTiff") as src:
+            k.standalone_raster(src)
+        shutil.copyfile(source, data / "reference.tif")
+    except (OSError, ValueError, rasterio.errors.RasterioError) as error:
+        raise SiteError(f"Cannot use --reference {source}: {error}") from error
+
+
+def reference_note(ref):
+    kept = ref["cells_count"] - ref["excluded_count"]
+    return (f"Terrain minus reference, {kept:,} cells of {ref['grid_m']:g} m after excluding "
+            f"{ref['excluded_count']:,} outliers and skipping {ref['incomplete_count']:,} incomplete cells. "
+            f"Mean difference {ref['mean_diff_m']:+.3f} m. The fitted plane tilts {ref['flat_tilt_pct']:.4f}% "
+            f"(limit {ref['limit_pct']:g}%). The curved part of a separate quadratic fit spans "
+            f"{ref['trough_m']:.3f} m. A small tilt can hide a bowl or a dome. "
+            "The comparison does not correct the terrain. Check levels independently on site.")
+
+
+def make(site_file, out, workers, terrain_source="auto", reference=None):
     try:
         site = json.loads(Path(site_file).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -1006,6 +1031,9 @@ def make(site_file, out, workers, terrain_source="auto"):
     planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     data = out / "data"
     data.mkdir(parents=True)
+    if reference is not None:
+        keep_reference(reference, data)
+        project.reference_args = ("--reference", "data/reference.tif")
     shutil.copyfile(site_file, out / "site.json")
     outline = folder / site["boundary"]
     boundary = fetch_terrain.read_boundary(outline)
@@ -1058,12 +1086,15 @@ def make(site_file, out, workers, terrain_source="auto"):
 
     print("2/5 valleys, ridges and slopes", flush=True)
     project.write()
-    project.run("prepare_terrain", allowed=(0, 2) if sketch else (0,))
+    project.run("prepare_terrain", *project.reference_args, allowed=(0, 2) if sketch else (0,))
     project.run("analyse_landform", allowed=(0, 2) if sketch else (0,))
     prepared = json.loads((out / "base" / "report" / "01-prepare.json").read_text(encoding="utf-8"))
     landform = json.loads((out / "base" / "report" / "02-landform.json").read_text(encoding="utf-8"))
     # The grid edge, gaps in the survey and incomplete slope windows are different checks.
     warnings = [*unused, *prepared["warning"], *landform_warnings(landform)]
+    if reference is not None:
+        info["reference"] = dict(prepared["reference"], limit_pct=k.value(project.config, "dem.reference_max_tilt_pct"))
+        project.reasons.append(reference_note(info["reference"]))
     if prepared["coverage_share"] < 0.995:
         warnings.insert(0, f"The terrain data cover only {prepared['coverage_share']:.0%} of the land. White areas on the map are "
                            "unknown, not flat.")
@@ -1170,7 +1201,7 @@ def stakes(project, a, plan):
                            **plan_settings(project, a, plan["rule"], plan["style"], plan["spacing_m"]))
     try:
         # stake_out only trusts terrain that was prepared for this very output folder.
-        project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
+        project.run("prepare_terrain", *project.reference_args, config=config, log=f"stakes-{plan['id']}-terrain")
         project.run("stake_out", config=config, log=f"stakes-{plan['id']}")
         csv, points, gaps = verify_stakes(project.folder / "plans" / plan["id"], project.config)
         project.checked_stakes[plan["id"]] = (csv, points)
@@ -1189,10 +1220,11 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="new, empty output folder")
     ap.add_argument("--workers", type=int, default=int(os.environ.get("DEV_BUDGET_WORKERS") or 2),
                     help="plans drawn at the same time")
+    ap.add_argument("--reference", metavar="FILE", help="also compare a local elevation GeoTIFF in the plan CRS")
     ap.add_argument("--terrain-source", default="auto", help="source id from fetch_terrain.py --list")
     a = ap.parse_args(argv)
     try:
-        s = make(a.site, a.out, max(1, a.workers), a.terrain_source)
+        s = make(a.site, a.out, max(1, a.workers), a.terrain_source, a.reference)
     except (SiteError, fetch_terrain.TerrainError, rasterio.errors.RasterioIOError) as error:
         print(f"Error: {error}\n{getattr(error, 'next_step', '')}".rstrip(), file=sys.stderr)
         return 1

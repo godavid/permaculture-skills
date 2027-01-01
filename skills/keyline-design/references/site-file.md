@@ -38,6 +38,32 @@ The calculation excludes passes between rows. It does not estimate shelter or ch
 
 ## Check the terrain before relying on a row
 
+### Compare a second elevation grid
+
+If there is a local survey to compare with the terrain, add `--reference FILE` to the command, for example:
+
+```bash
+bash <skill>/scripts/run.sh make_plan site.json --out checked-plan --reference second-grid.tif
+```
+
+Use a standalone GeoTIFF with one floating-point band, elevations in metres and the same projected
+CRS as the imported `data/dem.tif`. The path is relative to the current working directory. The run
+keeps a copy in `data/reference.tif` so the same input is available at stake-out. Include that file
+when moving the run and check the right to share it before passing the run on.
+
+Step 01 compares unsmoothed elevations on a 10 m grid. It needs at least ten fully covered cells
+inside the boundary and enough spread to fit both surfaces. The plan page and `terrain.reference`
+in `result/plan.json` describe the differences, terrain minus reference. A constant height offset
+affects the mean, a uniform tilt affects the fitted plane and a bowl or dome can show up in the
+curved part of the quadratic fit even with no overall tilt. Look at the coverage and the excluded
+cells too.
+
+Above `dem.reference_max_tilt_pct` the concept plan carries a warning. This comparison does not
+adjust the heights or approve the survey. Two grids based on the same data can agree and both be
+wrong. Check levels in the field before staking, especially at the edges.
+
+### Inspect the source cells
+
 A small cell size in a file does not establish survey accuracy. The preparation report in
 `base/report/01-prepare.json` includes two experimental checks. Neither changes elevations or rules out a site.
 
