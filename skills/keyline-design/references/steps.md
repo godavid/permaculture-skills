@@ -418,15 +418,21 @@ apostrophe in front there. Give exactly one of the two options. A pattern repeat
 again in every row. Positions and spacing stay the plan's. The tool counts; it does not judge whether a species suits
 the site, and neither do you without a source for that site.
 
+If the file has `years`, every row needs one planting year. `<name>-species.csv` then ends with a column `year`, and
+every year gets its own list, `<name>-planting-list-2027.csv` for example, with the columns of the total list. The
+yearly lists add up to the total list. A yearly list of an earlier run is removed when its year is no longer in the
+file. Without `years` the files are the same as before, and no yearly list is written or removed. The output names a
+yearly list that stays behind and is not part of the run: nobody should order from it.
+
 ```bash
 bash <skill>/scripts/run.sh assign_species keyline-plan --template species.json
 bash <skill>/scripts/run.sh assign_species keyline-plan --species species.json
 ```
 
 Exit codes: 0 done. 1: the folder or the assignment cannot be used, and nothing is written: an unknown field or
-species code, a row without a pattern, an existing template file, a subsoiling plan, or a fingerprint of another
+species code, a row without a pattern or, with `years`, without a year, an existing template file, a subsoiling plan, or a fingerprint of another
 drawing (write a new template and assign again). Also 1: a file cannot be written; earlier files stay as they
-were. 2: no plan to use, for example a failed plan without `--draft`; with it the printed text says that nobody
+were. Also 1, with the new files already written: an old yearly list cannot be removed; delete it by hand. 2: no plan to use, for example a failed plan without `--draft`; with it the printed text says that nobody
 should order from the list.
 
 ### `draw_planting`: a drawing at a true scale

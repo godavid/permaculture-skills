@@ -300,3 +300,219 @@ def test_absurd_tree_spacing_is_exit_1(project, capsys):
     summary["plans"][0]["tree_spacing_m"] = 1e-13
     file.write_text(json.dumps(summary), encoding="utf-8")
     assert "tree spacing" in refused(folder, content, capsys)
+
+
+# --- Planting years -----------------------------------------------------------------------
+
+def mixed(folder, **changes):
+    """Row 1: QR and empty places; row 2: the default CA; row 3: SD, QR and empty places."""
+    return assignment(folder, default=["CA"], rows={"1": ["QR", "-"], "3": ["SD", "QR", "-"]}, **changes)
+
+
+# The two files of `mixed` on `three_rows`, as the tool wrote them before it knew planting years.
+SPECIES_BYTES = (
+    b"row_no,row,tree,species,x,y,lon,lat\r\n"
+    b"1,K1-k0,1,QR,650000.00,250100.00,19.0474427,47.5947782\r\n"
+    b"1,K1-k0,2,,650005.00,250100.00,19.0475092,47.5947782\r\n"
+    b"1,K1-k0,3,QR,650010.00,250100.00,19.0475757,47.5947782\r\n"
+    b"1,K1-k0,4,,650015.00,250100.00,19.0476422,47.5947782\r\n"
+    b"1,K1-k0,5,QR,650020.00,250100.00,19.0477087,47.5947782\r\n"
+    b"2,K1-k+1,1,CA,650000.00,250125.00,19.0474427,47.5950030\r\n"
+    b"2,K1-k+1,2,CA,650005.00,250125.00,19.0475092,47.5950031\r\n"
+    b"2,K1-k+1,3,CA,650010.00,250125.00,19.0475757,47.5950031\r\n"
+    b"3,K1-k+2,1,SD,650000.00,250150.00,19.0474427,47.5952279\r\n"
+    b"3,K1-k+2,2,QR,650005.00,250150.00,19.0475092,47.5952279\r\n"
+    b"3,K1-k+2,3,,650010.00,250150.00,19.0475757,47.5952279\r\n"
+    b"3,K1-k+2,4,SD,650015.00,250150.00,19.0476422,47.5952279\r\n"
+    b"3,K1-k+2,5,QR,650020.00,250150.00,19.0477087,47.5952279\r\n"
+    b"3,K1-k+2,6,,650025.00,250150.00,19.0477751,47.5952279\r\n"
+    b"3,K1-k+2,7,SD,650030.00,250150.00,19.0478416,47.5952279\r\n"
+)
+LIST_BYTES = (
+    b"species,name,trees,rows\r\n"
+    b"CA,Corylus avellana,3,2\r\n"
+    b"QR,Quercus robur,5,1 3\r\n"
+    b"SD,Sorbus domestica,3,3\r\n"
+)
+
+
+def yearly(folder, name="long"):
+    return sorted(f.name for f in (folder / "result").glob(f"{name}-planting-list-*.csv"))
+
+
+def test_without_years_the_files_stay_byte_for_byte(project):
+    folder = three_rows(project)
+    (folder / "result" / "long-planting-list-2026.csv").write_text("kept\n", encoding="utf-8")
+    assert run(folder, mixed(folder)) == 0
+    assert (folder / "result" / "long-species.csv").read_bytes() == SPECIES_BYTES
+    assert (folder / "result" / "long-planting-list.csv").read_bytes() == LIST_BYTES
+    # No yearly list is written, and the one of an earlier run is not touched.
+    assert yearly(folder) == ["long-planting-list-2026.csv"]
+    assert (folder / "result" / "long-planting-list-2026.csv").read_text(encoding="utf-8") == "kept\n"
+
+
+def test_years_add_a_column_and_one_list_per_year(project, capsys):
+    folder = three_rows(project)
+    assert run(folder, mixed(folder, years={"1-2": 2027, "3": 2028})) == 0
+    rows = table(folder / "result" / "long-species.csv")
+    assert rows[0] == ["row_no", "row", "tree", "species", "x", "y", "lon", "lat", "year"]
+    assert {(r[0], r[8]) for r in rows[1:]} == {("1", "2027"), ("2", "2027"), ("3", "2028")}
+    # The column is the only change: the other cells and the total list are those of a run without years.
+    assert [r[:8] for r in rows] == list(csv.reader(SPECIES_BYTES.decode("utf-8").splitlines()))
+    assert (folder / "result" / "long-planting-list.csv").read_bytes() == LIST_BYTES
+    assert yearly(folder) == ["long-planting-list-2027.csv", "long-planting-list-2028.csv"]
+    lists = {year: table(folder / "result" / f"long-planting-list-{year}.csv") for year in ("2027", "2028")}
+    assert lists == {
+        "2027": [["species", "name", "trees", "rows"],
+                 ["CA", "Corylus avellana", "3", "2"],
+                 ["QR", "Quercus robur", "3", "1"]],
+        "2028": [["species", "name", "trees", "rows"],
+                 ["QR", "Quercus robur", "2", "3"],
+                 ["SD", "Sorbus domestica", "3", "3"]]}
+    # The yearly lists add up to the total, species by species ...
+    total = {r[0]: int(r[2]) for r in table(folder / "result" / "long-planting-list.csv")[1:]}
+    summed = dict.fromkeys(total, 0)
+    for listing in lists.values():
+        for r in listing[1:]:
+            summed[r[0]] += int(r[2])
+    assert summed == total == {"CA": 3, "QR": 5, "SD": 3}
+    # ... and each of them is what a count of the year column gives.
+    for year, listing in lists.items():
+        planted = [r[3] for r in rows[1:] if r[8] == year and r[3]]
+        assert {r[0]: int(r[2]) for r in listing[1:]} == {code: planted.count(code) for code in set(planted)}
+    out = capsys.readouterr().out
+    assert "2027: 6 trees" in out and "2028: 5 trees" in out
+    assert "long-planting-list-2027.csv" in out and "long-planting-list-2028.csv" in out
+
+
+def test_a_year_of_empty_places_has_an_empty_list(project):
+    folder = three_rows(project)
+    content = assignment(folder, rows={"1-2": ["QR"], "3": ["-"]}, years={"1-2": 2027, "3": 2028})
+    assert run(folder, content) == 0
+    assert table(folder / "result" / "long-planting-list-2028.csv") == [["species", "name", "trees", "rows"]]
+    assert {r[8] for r in table(folder / "result" / "long-species.csv")[1:] if r[0] == "3"} == {"2028"}
+
+
+@pytest.mark.parametrize("years, words", [
+    ({"1-2": 2027, "2-3": 2028}, ["row 2", "two years", '"1-2"', '"2-3"']),
+    ({"1-3": 2027, "4": 2028}, ["row 4", "3 rows"]),
+    ({"1": 2027, "3": 2028}, ["No year for row 2"]),
+    ({"1": 2027}, ["No year for rows 2, 3"]),
+    ({}, ["No year for rows 1, 2, 3"]),
+    ({"1-3": 27}, ['"1-3"', "four-digit"]),
+    ({"1-3": 12027}, ['"1-3"', "four-digit"]),
+    ({"1-3": "2027"}, ['"1-3"', "four-digit"]),
+    ({"1-3": 2027.0}, ['"1-3"', "four-digit"]),
+    ({"1-3": True}, ['"1-3"', "four-digit"]),
+    ({"1-3": None}, ['"1-3"', "four-digit"]),
+    ({"0-3": 2027}, ['"0-3"', "is not a row number"]),
+    ({"3-1": 2027}, ['"3-1"', "is not a row number"]),
+    ({"K1-k0": 2027}, ['"K1-k0"', "is not a row number"]),
+    ([2027], ['"years"']),
+    (2027, ['"years"']),
+])
+def test_wrong_years_are_refused(project, capsys, years, words):
+    folder = three_rows(project)
+    error = refused(folder, mixed(folder, years=years), capsys)
+    assert all(word in error for word in words), error
+
+
+def test_year_key_written_twice_is_refused(project, capsys):
+    folder = three_rows(project)
+    content = json.dumps(mixed(folder, years={"1-3": 2027})).replace('"years": {', '"years": {"1-3": 2028, ')
+    assert content.count('"1-3"') == 2
+    assert '"1-3"' in refused(folder, content, capsys)
+
+
+def test_fingerprint_is_checked_before_the_years(project, capsys):
+    p = project("a")
+    folder = finished_plan(p, [line(100), line(125)])
+    content = assignment(folder, rows={"1-2": ["QR"]}, years={"1-9": "soon"})
+    finished_plan(p, [line(100), line(126)])    # the plan was redrawn
+    error = refused(folder, content, capsys)
+    assert "fingerprint" in error and "year" not in error
+
+
+def test_fewer_years_leave_no_stale_list(project, capsys):
+    folder = three_rows(project)
+    result = folder / "result"
+    assert run(folder, mixed(folder, years={"1": 2027, "2": 2028, "3": 2029})) == 0
+    assert yearly(folder) == [f"long-planting-list-{year}.csv" for year in (2027, 2028, 2029)]
+    # Files that are no yearly list of this plan: they stay.
+    others = ["draft-long-planting-list-2029.csv", "long-planting-list-20290.csv", "long-planting-list-2029.csv.bak",
+              "long-planting-list-year.csv", "short-planting-list-2029.csv"]
+    for name in others:
+        (result / name).write_text("kept\n", encoding="utf-8")
+    capsys.readouterr()
+    assert run(folder, mixed(folder, years={"1-2": 2027, "3": 2028})) == 0
+    # Each removed list is named in one line of the output.
+    removed = [line for line in capsys.readouterr().out.splitlines() if line.startswith("Removed the planting list")]
+    assert removed == ["Removed the planting list of a year that is no longer in the file: "
+                       "long-planting-list-2029.csv"]
+    assert sorted(f.name for f in result.glob("*-planting-list-*")) == sorted(
+        ["long-planting-list-2027.csv", "long-planting-list-2028.csv", *others])
+    assert all((result / name).read_text(encoding="utf-8") == "kept\n" for name in others)
+    # The lists that stay are those of the second run.
+    assert table(result / "long-planting-list-2027.csv")[1:] == [["CA", "Corylus avellana", "3", "2"],
+                                                                 ["QR", "Quercus robur", "3", "1"]]
+    species = table(result / "long-species.csv")
+    assert {r[8] for r in species[1:]} == {"2027", "2028"}
+
+
+def test_a_list_with_other_columns_is_the_users_and_stays(project, capsys):
+    folder = three_rows(project)
+    own = folder / "result" / "long-planting-list-2026.csv"
+    own.write_text("supplier,price\n", encoding="utf-8")
+    assert run(folder, mixed(folder, years={"1-3": 2027})) == 0
+    assert own.read_text(encoding="utf-8") == "supplier,price\n"
+    assert "do not order from it: long-planting-list-2026.csv" in capsys.readouterr().out
+
+
+def test_without_years_a_leftover_yearly_list_is_named(project, capsys):
+    folder = three_rows(project)
+    assert run(folder, mixed(folder, years={"1-3": 2027})) == 0
+    capsys.readouterr()
+    assert run(folder, mixed(folder)) == 0
+    assert yearly(folder) == ["long-planting-list-2027.csv"]
+    assert "do not order from it: long-planting-list-2027.csv" in capsys.readouterr().out
+
+
+def test_a_refused_run_removes_no_yearly_list(project, capsys):
+    folder = three_rows(project)
+    assert run(folder, mixed(folder, years={"1-2": 2027, "3": 2028})) == 0
+    # A wrong file: nothing changes (`refused` compares the whole folder).
+    assert "row 4" in refused(folder, mixed(folder, years={"1-4": 2027}), capsys)
+    # A list that cannot be written: the earlier files come back and the list of 2028 stays.
+    listing = folder / "result" / "long-planting-list.csv"
+    listing.unlink()
+    listing.mkdir()      # stands for a list that is open and locked in a spreadsheet
+    assert "cannot be written" in refused(folder, mixed(folder, years={"1-3": 2027}), capsys)
+    assert yearly(folder) == ["long-planting-list-2027.csv", "long-planting-list-2028.csv"]
+
+
+def test_years_in_another_out_folder(project, tmp_path):
+    folder = three_rows(project)
+    out = tmp_path / "elsewhere"
+    assert run(folder, mixed(folder, years={"1": 2027, "2-3": 2028}), "--out", str(out)) == 0
+    assert run(folder, mixed(folder, years={"1-3": 2028}), "--out", str(out)) == 0
+    assert sorted(f.name for f in out.iterdir()) == ["long-planting-list-2028.csv", "long-planting-list.csv",
+                                                     "long-species.csv"]
+    assert not (folder / "result" / "long-species.csv").exists()
+
+
+def test_years_of_a_draft(project):
+    folder = three_rows(project, ok=False)
+    stale = folder / "result" / "draft-long-planting-list-2031.csv"
+    stale.write_text("species,name,trees,rows\n", encoding="utf-8")
+    assert run(folder, mixed(folder, years={"1-3": 2030}), "--plan", "long", "--draft") == 0
+    assert yearly(folder, "draft-long") == ["draft-long-planting-list-2030.csv"]
+    assert table(folder / "result" / "draft-long-species.csv")[1][8] == "2030"
+
+
+def test_template_tells_about_years_and_holds_none(project, capsys):
+    folder = three_rows(project)
+    template = folder / "my-species.json"
+    assert assign_species.main([str(folder), "--template", str(template)]) == 0
+    out = capsys.readouterr().out
+    assert '"years"' in out and "2027" in out
+    assert "years" not in json.loads(template.read_text(encoding="utf-8"))
