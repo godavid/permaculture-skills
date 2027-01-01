@@ -70,9 +70,31 @@ def test_options_and_files_are_those_of_the_script(name, monkeypatch):
 
 def test_the_assistant_is_told_about_the_field_outputs():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    for name in FIELD_TOOLS[1:]:
+    for name in FIELD_TOOLS:
         assert f"`{name}`" in text, f"SKILL.md does not offer {name}"
     assert "DRAFT" in text and "do-not-rip" in text
+
+
+def test_options_in_the_offer_are_those_of_the_script(monkeypatch):
+    rows = re.findall(r"^\|[^|\n]*\| `(\w+)` \|(.*)\|$", (SKILL / "SKILL.md").read_text(encoding="utf-8"), flags=re.M)
+    assert [name for name, _ in rows] == FIELD_TOOLS
+    for name, say in rows:
+        named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", say))
+        assert named <= options_of(name, monkeypatch), f"SKILL.md, {name}: {sorted(named)}"
+
+
+def test_figures_and_columns_are_those_of_the_scripts():
+    sections = {name: " ".join(text.split()) for name, text in field_sections().items()}
+    export, draw, level, accuracy = (importlib.import_module(name) for name in (
+        "export_guidance", "draw_planting", "measure_level", "terrain_accuracy"))
+    assert f"{export.CLEARANCE_M:g} m clear" in sections["export_guidance"]
+    assert f"more than {draw.MAX_SHEETS} sheets" in sections["draw_planting"]
+    papers = list(draw.PAPER)
+    assert f"`{papers[0]}` to `{papers[-1]}`" in sections["draw_planting"]
+    assert f"`{','.join(level.CSV_FIELDS)}`" in sections["measure_level"]
+    assert f"(default {level.STEP_M:g})" in sections["measure_level"]
+    assert f"{accuracy.SLOPE_FLOOR_PCT:g} %" in sections["terrain_accuracy"]
+    assert "`bundle.design_margin_pct`" in sections["terrain_accuracy"]
 
 
 @pytest.mark.parametrize("page", ["SKILL.md", "references/steps.md"])

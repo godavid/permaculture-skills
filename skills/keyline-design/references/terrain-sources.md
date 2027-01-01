@@ -138,7 +138,9 @@ Ask the operator for:
 Ask the surveyor, or read in the provider's data sheet, the **vertical accuracy** as a standard error (RMSE) in
 metres, together with its basis: how many independent check points, measured how, and whether the figure is
 absolute or between nearby points. A cell size is not an accuracy. Pass the figure and its basis to
-`terrain_accuracy` after the plan is drawn; the values below are an example, not a default:
+`terrain_accuracy` after the plan is drawn; the values below are an example, not a default. A figure between nearby
+points may also go into `--relative-accuracy`, only when it is the RMSE of the height difference between two cells
+one window (`metrics.window_m`) apart; `--vertical-accuracy` is required all the same:
 
 ```bash
 bash <skill>/scripts/run.sh terrain_accuracy keyline-plan --vertical-accuracy 0.10 --basis "survey report, 12 check points"
