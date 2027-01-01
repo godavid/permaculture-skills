@@ -44,6 +44,10 @@ override every step.
 7. Measure the whole length of every row again, ends included, for slope and water direction, and
    mark the risky stretches. A plan with more than a quarter of risky length is never recommended.
 8. Rank the plans and write the result: a map page, GeoPackage, KML, GPX and a stake-out table.
+9. On request, from the finished plan: numbered rows, guidance lines for a tractor (ISOXML and Shapefile, not
+   tested on a real display), the species of every tree with a nursery list, a drawing to print at a true
+   scale, and two informational reports: how far the rows leave their level, and what the stated accuracy of
+   the terrain model can resolve. None of them changes a row or a verdict.
 
 The plan is a proposal. Levels are checked on site before anything is dug or planted.
 
