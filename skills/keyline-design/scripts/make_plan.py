@@ -562,6 +562,8 @@ FAMILIES = {
               "More and shorter rows, more turning."),
     "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
              "Fewer trees, less work in the rows."),
+    "unfitted": ("Without local fitting", "Water first using the same sloping guides without local repairs "
+                 "to the rows and headlands. Compare the keypoints that still have rows."),
     "gap": ("Minimum gap", "The lower end of the target spacing also applies between groups, including row tips. "
             "Wider gaps and open ground can remain."),
 }
@@ -897,6 +899,47 @@ def gap_trial(project, a, water):
     return trial
 
 
+def unfitted_trial(project, a, results, water):
+    """Local repairs that won on level guides can lose after the guides are tilted."""
+    if (not water or not water["ok"] or not water["style"].endswith("fitted")
+            or water["rule"].get("guidelines__skew_pct") != TRIAL_SKEW_PCT
+            or "block__max_offset_shift_m" in water["rule"] or "guidelines.skew_pct" in project.fixed):
+        return None
+    style = water["style"].removesuffix("fitted").removesuffix("-")
+    # Try one extra drawing only for a close pair that already passed at the same smoothing.
+    lengths = {p["style"]: p["length_m"] for p in results if p["family"] == "water" and p["ok"]
+               and p["rule"] == CUT_FOR_WATER and p["risk_share"] <= TOO_RISKY
+               and p["style"] in (style, water["style"])}
+    if len(lengths) != 2 or min(lengths.values()) < NEAR_LENGTH * max(lengths.values()):
+        return None
+    trial = draw(project, a, "unfitted", water["rule"], style)
+    project.reasons.append(f"Both level drawings passed at comparable lengths. We also tried {trial['id']} "
+                           "with the same grade but without local repairs.")
+    if not trial["ok"]:
+        trial["skip_reason"] = "The drawing without local repairs failed the row checks."
+    elif not (water["length_m"] <= trial["length_m"] < math.inf
+              and 0 <= trial["risk_share"] <= min(water["risk_share"], TOO_RISKY)
+              and (trial["length_m"] > water["length_m"] or trial["risk_share"] < water["risk_share"])):
+        trial["skip_reason"] = "Removing local repairs did not improve length or risk while keeping the other."
+    else:
+        old = water["layout"]
+        new = trial["layout"] = layout_checks(project, trial)
+        minimum = a["spacing"] - old["tolerance_m"]
+        if old["closest_m"] is not None:
+            minimum = min(minimum, old["closest_m"])
+        fewer_trees = a["use"] != "subsoiling" and trial["trees"] < water["trees"]
+        if ((new["closest_m"] is not None and not minimum - 1e-6 <= new["closest_m"] < math.inf)
+                or not new["on_target_share"] >= old["on_target_share"] or fewer_trees):
+            trial["skip_reason"] = "Removing local repairs would give up spacing or tree sites."
+        else:
+            lost = sorted(set(old["used_points"]) - set(new["used_points"]))
+            trial["lost_points"] = lost
+            if lost:
+                trial["title"] += " (no rows from " + ", ".join(lost) + ")"
+                trial["about"] += " It loses all rows from " + ", ".join(lost) + ". Check those points before use."
+    return trial
+
+
 def risk_text(share):
     """Do not round away a short stretch or the side of the recommendation limit."""
     text = f"{share:.1%}"
@@ -967,9 +1010,14 @@ def recommend(plans):
     passing = {p["family"]: p for p in plans if p["ok"]}
     if not passing:
         return None, "No plan passed the row checks. Treat all of them as drafts and look at the listed problems."
+    extra = passing.pop("unfitted", None) if "water" in passing else None
+    if extra and not extra["lost_points"]:
+        passing["water"] = extra
     long, water = passing.get("long"), passing.get("water")
     pick = min(passing.values(), key=lambda p: p["risk_share"])
-    text = "It has the smallest share of risky row length among the plans that passed the row checks."
+    least = ("It has the smallest risky share among plans eligible for recommendation." if extra else
+             "It has the smallest share of risky row length among the plans that passed the row checks.")
+    text = least
     if long and long["risk_share"] <= MAX_RISK and not (
             water and water["risk_share"] < long["risk_share"] and water["length_m"] >= NEAR_LENGTH * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
@@ -979,10 +1027,16 @@ def recommend(plans):
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
         pick = min(passing.values(), key=lambda p: p["risk_share"])
-        text = "It has the smallest share of risky row length among the plans that passed the row checks."
+        text = least
     if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
+    if extra and extra["lost_points"]:
+        text += (f" Without local fitting we get {extra['length_m']:,.0f} m of rows, "
+                 f"{risk_text(extra['risk_share'])} risky, but lose all rows from "
+                 + ", ".join(extra["lost_points"]) + ". Check those points before choosing that option manually.")
+    elif pick is extra:
+        text += " Removing local repairs improved length or risk and kept rows from every previously used guide point."
     if pick["risk_share"] > 0:
         text += (f" In this plan {risk_text(pick['risk_share'])} of the length is too steep or leads water towards a valley. "
                  "It is marked red on the map: do not rip there.")
@@ -1151,13 +1205,16 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
         plans = best(results, project.reasons)
         if not plans:
             raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
-        for family in sorted(set(FAMILIES) - {"gap"} - {p["family"] for p in plans}):
+        for family in sorted(set(FAMILIES) - {"gap", "unfitted"} - {p["family"] for p in plans}):
             error = next((r["error"] for r in results if r["family"] == family and "error" in r), "no row fits")
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         for plan in plans:
             plan["layout"] = layout_checks(project, plan)
-        trial = gap_trial(project, a, next((p for p in plans if p["family"] == "water"), None))
-        if trial:
+        water = next((p for p in plans if p["family"] == "water"), None)
+        # The optional comparison must not displace the original Minimum gap layout.
+        for trial in (gap_trial(project, a, water), unfitted_trial(project, a, results, water)):
+            if trial is None:
+                continue
             results.append(trial)
             if "skip_reason" in trial:
                 project.reasons.append(trial["skip_reason"])

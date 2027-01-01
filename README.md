@@ -33,7 +33,7 @@ Liget is where we use the skills ourselves. These rows are a plan, not planted y
 
 ## What you get
 
-- **Up to four plans to choose from**, with a recommendation and the reason for it. If none is good enough, it says so.
+- **Up to five plans to choose from**, with a recommendation and the reason for it. If none is good enough, it says so.
 - **A map** that marks the risky stretches: too steep, or leading water the wrong way.
 - **Files for the field**: for your phone, for a GPS, for mapping software, and a list of points to mark out with stakes.
 - **If you ask for them**: guidance lines for a tractor (not yet tested on a real display), a drawing to print at a true
