@@ -870,4 +870,5 @@ def test_incomplete_neighbourhood_without_elevation_gap(project, monkeypatch):
 
     monkeypatch.setattr(e, "buffer_coverage", only_neighbour)
     assert run_it(p, "prepare_terrain") == 3
-    assert any("checked for slope (0–3): 1." in s for s in report(p)["warning"])
+    assert any("checked for slope (0–3): 1." in s and "0 have partial coverage" in s
+               and "Another 0 have full coverage" in s for s in report(p)["warning"])

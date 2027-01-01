@@ -145,6 +145,9 @@ def test_whole_run(tmp_path):
     code = m.main([str(site(tmp_path)), "--out", str(out), "--workers", "2"])
     assert code == 0
     s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"))
+    prepared = json.loads((out / "base/report/01-prepare.json").read_text(encoding="utf-8"))
+    assert any("edge of the working grid" in w for w in prepared["warning"])
+    assert set(prepared["warning"]) <= set(s["warnings"])
     chosen = next(p for p in s["plans"] if p["id"] == s["recommended"])
     assert chosen["ok"] and chosen["min_radius_m"] >= 4
     # Every published row lies on the land, in both the phone file and the GIS file.
