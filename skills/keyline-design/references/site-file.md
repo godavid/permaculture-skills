@@ -113,7 +113,8 @@ separate JSON file, applied to a finished plan by `assign_species` ([steps.md](s
   "fingerprint": "0123456789ab",
   "species": { "T1": { "name": "First tree species" }, "S1": { "name": "First shrub species" } },
   "default": ["S1"],
-  "rows": { "1-4": ["T1", "S1", "S1"], "7": ["T1", "-"] }
+  "rows": { "1-4": ["T1", "S1", "S1"], "7": ["T1", "-"] },
+  "years": { "1-12": 2027, "13-30": 2028 }
 }
 ```
 
@@ -124,6 +125,7 @@ separate JSON file, applied to a finished plan by `assign_species` ([steps.md](s
 | `species` | Your own codes, each with a `name` and nothing else |
 | `rows` | Row number or range of row numbers → pattern: a list of codes, repeated along the row from tree 1; `"-"` leaves a position empty |
 | `default` | Optional pattern of every row that `rows` does not name. Without it every row must be named |
+| `years` | Optional. Row number or range of row numbers → the year in which those rows are planted, four digits. With it every row needs exactly one year |
 
 The names above are placeholders. The file records the user's choice. Nothing in this skill says that a species
 suits a site, a soil or a climate.
