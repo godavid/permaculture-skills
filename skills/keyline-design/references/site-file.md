@@ -187,7 +187,8 @@ If the remaining pieces block one another, the last in design order drops out fi
 Moving a row end changes which stretches the gradient check measures. Where a row must also
 serve as a rip, the planner checks the remaining row against the p90 and maximum gradient limits
 before reserving the approach. It tries moving the last new end farther in, keeping the minimum
-row length. If none of the clear approaches it tries leaves an acceptable gradient, it drops
+row length. If both ends are new and this fails on gradient, it tries them in reverse order as well.
+If none of the clear approaches it tries leaves an acceptable gradient, it drops
 the piece and records `gradient_p90` or `gradient_max`. These are local choices in design order.
 The planner does not try every combination of end positions. The full set of checks still runs
 on the resulting drawing.

@@ -375,6 +375,34 @@ def test_gradient_of_a_new_row_end(project, reverse, slope, separate):
         assert LineString(log["new_ends"][0]["approach"]).length == pytest.approx(24.)
 
 
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_two_new_ends_recheck_the_first_end_before_giving_up(neighbour):
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=False,
+                        r_machine=12., min_row=40., step=2., tight=23.5, l3=False, wedge_min=12.)
+    g = LineString([(0., 0.), (60., 0.)])
+    rows = [dict(id="A", bundle="A", geom=g, before_cut=g, l1_end=[None, None], new_turns={
+        0: dict(approach=[(0., 0.), (-24., 0.)]), 1: dict(approach=[(60., 0.), (84., 0.)])})]
+    if neighbour:
+        # The first approach has to come 6 m in when this other piece is present.
+        h = LineString([(-101.5, 0.), (-41.5, 0.)])
+        rows.append(dict(id="B", bundle="B", geom=h, before_cut=h, l1_end=[None, None],
+                         new_turns={0: dict(approach=[(-101.5, 0.), (-125.5, 0.)])}))
+
+    def grade(line):
+        left, _, right, _ = line.bounds
+        if right > 0 and (left < 6 or (neighbour and right > 56)):
+            return "gradient_p90"
+
+    log = {"trimming": []}
+    kept, cuts = fix_locally.fit_approaches(
+        rows, box(-200, -100, 200, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks(rows, [], p), grade)
+    assert [row["id"] for row in kept] == (["A", "B"] if neighbour else ["A"])
+    assert kept[0]["geom"].bounds == (6., 0., 56. if neighbour else 60., 0.)
+    assert len(log["new_ends"]) == len(rows) + 1
+    assert all(reason == "headland" for _, reason, _ in cuts)
+
+
 def test_approach_gradient_checks_the_export_grid(project):
     cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.}).cfg
     surface = SimpleNamespace(z_xy=lambda x, y: .0100005 * x - .2 * y)

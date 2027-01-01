@@ -164,7 +164,7 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
     pending = {j for j, row in enumerate(rows) if row.get("new_turns")}
     removed = set()
 
-    def try_piece(j, ignored, commit):
+    def try_piece(j, ignored, commit, *, reverse=False):
         """None on success, otherwise the reason. Probes and failed trials change nothing."""
         row = rows[j]
         g = row["geom"]
@@ -176,14 +176,19 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
         half = half_width(P, row.get("infill_row"))
         a, b = 0., g.length
         turns = {}
-        for i, record in row["new_turns"].items():
+        ends = row["new_turns"]
+        # With two new ends a neighbour can force the first one past a steep
+        # stretch. A probe that ignores the neighbour cannot rule that out.
+        check_grade = gradient is not None and not P.fs and (commit or len(ends) == 1)
+        for i in reversed(ends) if reverse else ends:
+            record = ends[i]
             other = turns[1-i][1] if 1-i in turns else None
             # Moving either end changes the gradient windows. Measure only once
             # both ends are known, and never apply the rip limit to a tree row.
-            last = len(turns) + 1 == len(row["new_turns"])
+            last = len(turns) + 1 == len(ends)
             result = _place_turn(g, i, record["approach"], a, b, free, half, P,
                                  lambda turn: blocked(j, turn, ignored, other),
-                                 gradient if gradient and last and not P.fs else None)
+                                 gradient if check_grade and last else None)
             if isinstance(result, str):
                 return result
             shift, turn = turns[i] = result
@@ -241,6 +246,11 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
         count = len(pending)
         for j in sorted(pending):
             reason = try_piece(j, removed, commit=True)
+            if reason in ("gradient_p90", "gradient_max") and len(rows[j]["new_turns"]) == 2:
+                # Let the opposite end move past the bad windows instead. A
+                # failed attempt reserves nothing and keeps the original cause.
+                if not try_piece(j, removed, commit=True, reverse=True):
+                    reason = None
             if not reason:
                 pending.remove(j)
         if len(pending) == count:
