@@ -563,3 +563,31 @@ def test_output_folder_that_is_a_file_exits_with_1(project, capsys):
     (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
     assert export(folder, "--out", str(folder / "taken")) == 1
     assert "cannot be written" in capsys.readouterr().err
+
+
+def edit_name(folder, name):
+    file = folder / "result" / "plan.json"
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "name": name}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("version", ["4", "3"])
+def test_site_name_cannot_break_the_xml(project, version):
+    folder = finished_plan(project("a"), [line(100)])
+    edit_name(folder, 'A\x01\uffff"/><TSK A="TSK1"/>&')
+    assert export(folder, "--isoxml-version", version) == 0
+    root = taskdata(folder, "rows")      # it parses
+    assert root.find("PFD").get("C") == 'A"/><TSK A="TSK1"/>&' and not list(root.iter("TSK"))
+
+
+@pytest.mark.parametrize("name", [".long-guidance.part", ".long-guidance.old", "long-guidance"])
+def test_a_link_in_the_place_of_a_working_folder_is_not_followed(project, tmp_path, name):
+    folder = finished_plan(project("a"), [line(100)])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "README.txt").write_text("mine", encoding="utf-8")
+    (folder / "result" / name).symlink_to(outside)
+    for _ in range(2):
+        assert export(folder) == 0
+    assert snapshot(outside) == {"README.txt": b"mine"}
+    assert target(folder).is_dir() and not target(folder).is_symlink()
+    assert not list((folder / "result").glob(".long-guidance*"))

@@ -379,3 +379,12 @@ def test_output_that_cannot_be_written_is_exit_1(project, capsys):
     (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
     assert draw(folder, "--out", folder / "taken") == 1
     assert "cannot be written" in capsys.readouterr().err
+
+
+def test_marks_against_formulas_are_not_drawn(project):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60, 10, 30)], tree_spacing_m=10.0)
+    write_species(folder, ["'+C"] * 3, {"'+C": "'+ Crataegomespilus"})      # as the species tool writes them
+    assert draw(folder) == 0
+    assert "+C – + Crataegomespilus: 3" in page(folder) and "'" not in page(folder).split("<body>")[1]

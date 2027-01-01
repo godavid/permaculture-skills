@@ -258,3 +258,44 @@ def test_the_two_files_always_belong_together(project, capsys):
     listing.mkdir()      # stands for a list that is open and locked in a spreadsheet
     assert "cannot be written" in refused(folder, assignment(folder, rows={"1-3": ["SD"]}), capsys)
     assert "SD" not in (folder / "result" / "long-species.csv").read_text(encoding="utf-8")
+
+
+def test_species_texts_do_not_become_formulas(project):
+    folder = three_rows(project)
+    species = {"=QR": {"name": '=HYPERLINK("http://example.org")'}, "CA": {"name": "Corylus;@SUM(1)"}}
+    assert run(folder, assignment(folder, species=species, rows={"1-3": ["=QR", "CA"]})) == 0
+    cells = [cell for name in ("species", "planting-list")
+             for row in table(folder / "result" / f"long-{name}.csv")[1:] for cell in row]
+    assert "'=QR" in cells and "Corylus;'@SUM(1)" in cells
+    assert not any(part.startswith(("=", "+", "-", "@")) for cell in cells for part in cell.split(";"))
+
+
+@pytest.mark.parametrize("species", [{"Q\x1b[2J": {"name": "Quercus robur"}}, {"QR": {"name": "Quercus\nrobur"}}])
+def test_control_characters_are_refused(project, capsys, species):
+    folder = three_rows(project)
+    error = refused(folder, assignment(folder, species=species, rows={"1-3": list(species)}), capsys)
+    assert "control character" in error and "\x1b" not in error
+
+
+def test_a_file_of_many_keys_is_read_at_once():
+    class Key(str):
+        compared = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            Key.compared += 1
+            return str.__eq__(self, other)
+
+    pairs = [(Key(i), i) for i in range(2000)]
+    assert len(assign_species._no_duplicates(pairs)) == 2000
+    assert Key.compared < 20000      # not every key with every other
+
+
+def test_absurd_tree_spacing_is_exit_1(project, capsys):
+    folder = three_rows(project)
+    content = assignment(folder)
+    file = folder / "result" / "plan.json"
+    summary = json.loads(file.read_text(encoding="utf-8"))
+    summary["plans"][0]["tree_spacing_m"] = 1e-13
+    file.write_text(json.dumps(summary), encoding="utf-8")
+    assert "tree spacing" in refused(folder, content, capsys)

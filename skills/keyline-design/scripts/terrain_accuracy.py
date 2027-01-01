@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -173,6 +174,12 @@ def context(folder):
     return found
 
 
+def inert(value):
+    """A text from a file or the command line for the Markdown report: shown as it is, never as HTML, a link
+    or a picture."""
+    return re.sub(r"[\\`<\[\]|]", r"\\\g<0>", plan_io.CONTROL.sub(" ", str(value)))
+
+
 def metres(value):
     return "undefined" if value is None else f"{value:.2f} m"
 
@@ -185,7 +192,7 @@ def markdown(r):
     s, n, tol, c = r["sideways"], r["gradient_noise"], r["contour_tolerance"], r["context"]
     relative = r["relative_accuracy_m"]
     lines = [
-        f"# {r['plan']}: what the terrain accuracy can resolve",
+        f"# {inert(r['plan'])}: what the terrain accuracy can resolve",
         "",
         "This report is for information. It gives no verdict and does not say that the plan is wrong: it says which "
         "judgements of the plan are finer than the stated accuracy of the terrain model. The formulas are inference "
@@ -194,7 +201,7 @@ def markdown(r):
         "## The stated accuracy",
         "",
         f"- Vertical accuracy (standard error, RMSE): {r['vertical_accuracy_m']:g} m",
-        f"- Basis, as given: {r['basis']}",
+        f"- Basis, as given: {inert(r['basis'])}",
         "- Relative accuracy: " + ("not given" if relative is None else
                                     f"{relative:g} m (standard error of the height difference between two cells one "
                                     "window apart; used for the gradient noise only)"),
@@ -262,7 +269,7 @@ def markdown(r):
     ]
     terrain, roughness = c["terrain"], c["roughness_noise_std_m"]
     lines.append("- Terrain source: " + ("no `data/terrain.json` in this folder." if terrain is None else ", ".join(
-        f"{key} = {value}" for key, value in terrain.items()) + "."))
+        f"{key} = {inert(value)}" for key, value in terrain.items()) + "."))
     lines.append("- Roughness of the terrain model: "
                  + ("no `base/report/01-prepare.json` with `noise_std_m` in this folder." if roughness is None else
                     f"`noise_std_m` = {roughness:g} m. This is the roughness that smoothing removes, not an accuracy "
@@ -297,7 +304,7 @@ def main(argv=None):
     try:
         plan = plan_io.load(a.folder, a.plan, draft=True)
         config = plan.config
-        surface = common.Surface.open_raster(plan.folder / "raster" / "work-dem.tif")
+        surface = plan_io.open_raster(plan.folder / "raster" / "work-dem.tif")
         window, spacing = common.value(config, "metrics.window_m"), plan.info["spacing_m"]
         difference_m = difference_error(accuracy, relative)
         noise_pct = difference_m / window * 100.0

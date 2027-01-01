@@ -125,12 +125,13 @@ def read_species(folder, name, trees):
         return None
     try:
         with open(file, newline="", encoding="utf-8") as f:
-            found = {(int(r["row_no"]), int(r["tree"])): (r["species"].strip(), float(r["x"]), float(r["y"]))
-                     for r in csv.DictReader(f)}
+            found = {(int(r["row_no"]), int(r["tree"])): (plan_io.plain(r["species"].strip()), float(r["x"]),
+                                                         float(r["y"])) for r in csv.DictReader(f)}
         names = {}
         if listing.is_file():
             with open(listing, newline="", encoding="utf-8") as f:
-                names = {r["species"].strip(): r["name"].strip() for r in csv.DictReader(f)}
+                names = {plan_io.plain(r["species"].strip()): plan_io.plain(r["name"].strip())
+                         for r in csv.DictReader(f)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as error:
         raise PlanError(f"The species files in {folder} cannot be read ({error!r}). {file.name} needs the columns "
                         "row_no,row,tree,species,x,y,lon,lat and the planting list species,name,trees,rows.",

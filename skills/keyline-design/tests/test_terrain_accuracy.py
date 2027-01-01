@@ -1,13 +1,14 @@
 import hashlib
 import json
 import math
+import re
 
 import pytest
 from shapely import LineString
 
 import plan_io
 import terrain_accuracy
-from plan_folder import finished_plan
+from plan_folder import finished_plan, listener, remote_raster
 
 BASIS = "Survey report 2031, 42 check points: RMSE 0.10 m (synthetic test text)"
 
@@ -262,3 +263,25 @@ def test_context_file_of_another_shape_is_code_1(project, capsys):
     (folder / "data" / "terrain.json").write_text("7", encoding="utf-8")
     assert run(folder) == 1
     assert "terrain.json" in capsys.readouterr().err
+
+
+def test_texts_from_files_are_no_markup_in_the_report(project):
+    folder = plane(project)
+    file = folder / "result" / "plan.json"
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "name": "<script>x</script>"}),
+                    encoding="utf-8")
+    (folder / "data" / "terrain.json").write_text(
+        json.dumps({"source_id": "own", "name": "a\n# b ![c](http://example.org/c.png)"}), encoding="utf-8")
+    assert run(folder, basis="<img src=x>") == 0
+    text = (folder / "result" / "long-accuracy.md").read_text(encoding="utf-8")
+    assert "\\<script>" in text and "\\<img" in text and "!\\[c\\](" in text
+    assert not re.search(r"(?<!\\)<(script|/script|img)", text) and "\n# b" not in text
+    assert report(folder)["basis"] == "<img src=x>"
+
+
+def test_a_raster_that_describes_a_remote_one_is_not_opened(project, capsys):
+    folder = plane(project)
+    with listener() as (address, asked):
+        remote_raster(folder / "raster" / "work-dem.tif", address)
+        assert run(folder) == 1
+    assert "not a GeoTIFF" in capsys.readouterr().err and asked == []

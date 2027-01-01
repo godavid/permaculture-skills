@@ -15,8 +15,9 @@ from shapely import LineString
 
 import common
 import measure_level
+import plan_io
 from conftest import write_raster, write_valley_distance
-from plan_folder import finished_plan
+from plan_folder import finished_plan, listener, remote_raster
 
 SLOPE = 0.09
 LEVEL = 104.5          # the height of the plane on y = 300
@@ -295,3 +296,31 @@ def test_output_that_cannot_be_written_is_code_1(project, capsys):
     (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
     assert measure_level.main([str(folder), "--out", str(folder / "taken")]) == 1
     assert "cannot be written" in capsys.readouterr().err
+
+
+def test_report_holds_no_path_of_this_computer(project, capsys, tmp_path_factory):
+    p = project("b")
+    folder = finished_plan(p, [line(300)], level_m=LEVEL)
+    assert measure(folder, capsys)[3]["surface"] == "raster/work-dem.tif"
+    outside = tmp_path_factory.mktemp("private")
+    other = outside / "other.tif"
+    write_raster(p, other, p.surface.z)
+    assert measure(folder, capsys, "--dem", other)[3]["surface"] == "other.tif"
+    assert str(outside) not in (folder / "result" / "long-level.json").read_text(encoding="utf-8")
+
+
+def test_absurd_step_and_raster_are_refused(project, capsys, monkeypatch):
+    folder = finished_plan(project("b"), [line(300)], level_m=LEVEL)
+    assert measure_level.main([str(folder), "--step", "1e-13"]) == 1
+    assert "samples" in capsys.readouterr().err
+    monkeypatch.setattr(plan_io, "MAX_CELLS", 1000)
+    assert measure_level.main([str(folder)]) == 1
+    assert "cells" in capsys.readouterr().err
+
+
+def test_a_raster_that_describes_a_remote_one_is_not_opened(project, capsys):
+    folder = finished_plan(project("b"), [line(300)], level_m=LEVEL)
+    with listener() as (address, asked):
+        remote_raster(folder / "raster" / "work-dem.tif", address)
+        assert measure_level.main([str(folder)]) == 1
+    assert "not a GeoTIFF" in capsys.readouterr().err and asked == []

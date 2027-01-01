@@ -22,6 +22,11 @@ has them. A listed file that is missing, changed or without its layer is an erro
 layer: a lost `no-rip.gpkg` must not read as "no restriction". A file that is not listed is not part
 of the plan.
 
+Trust. The folder may come from somebody else, so its content is data: a plan name that is not a plain
+file name, a row id with control characters, an absurd length and a file that is not the GeoPackage or
+GeoTIFF it claims to be are refused, and a CSV cell that a spreadsheet would run as a formula gets an
+apostrophe in front.
+
 Exit codes: 0 done; 1 the folder cannot be read (no `result/plan.json`, an unknown plan, unreadable
 files) or the output cannot be written; 2 there is no plan to use (a sketch-only
 folder, no recommended plan and none named, or a failed plan without `--draft`).
@@ -34,13 +39,16 @@ from functools import cached_property
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sys
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import rasterio
 import shapely
 
 import common
@@ -49,6 +57,13 @@ ROW_FIELDS = ["row_no", "id", "block_id", "mode", "k", "length_m", "geometry"]
 TREE_FIELDS = ["row_no", "row", "tree", "x", "y", "lon", "lat"]
 UNREADABLE = (OSError, ValueError, RuntimeError, KeyError)   # pyogrio raises RuntimeError subclasses
 MISSHAPEN = (*UNREADABLE, TypeError, AttributeError)         # also readable files that lack a field or a column
+PLAN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")      # an id or a family becomes a folder and a file name
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")      # no text needs them; XML cannot hold them
+# The start of a formula, also after a semicolon: many spreadsheets cut the line there, whatever the quotes say.
+FORMULA = r'(?=[\s"]*[=+\-@＝＋－＠])'
+NUMBER = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
+# Bounds against absurd input (own convention), far above any farm.
+MAX_LINES_M, MAX_TREES, MAX_CELLS = 10_000_000.0, 2_000_000, 500_000_000
 
 
 class PlanError(Exception):
@@ -56,7 +71,8 @@ class PlanError(Exception):
     2 no usable plan."""
 
     def __init__(self, message, code):
-        super().__init__(message)
+        # The message can quote a file: no control sequence of it reaches the terminal.
+        super().__init__(CONTROL.sub(lambda m: m[0] if m[0] == "\n" else "?", message))
         self.code = code
 
 
@@ -70,11 +86,56 @@ def parser(description):
     return ap
 
 
+def _cell(value):
+    """The value for a CSV cell: a text that a spreadsheet would run as a formula gets an apostrophe."""
+    if not isinstance(value, str) or NUMBER.fullmatch(value):
+        return value
+    return re.sub("(^|;)" + FORMULA, r"\1'", value)
+
+
+def plain(cell):
+    """The text of a CSV cell without the apostrophes of `csv_text`."""
+    return re.sub("(^|;)'" + FORMULA, r"\1", cell)
+
+
 def csv_text(rows):
-    """The rows (lists of values, the header first) as the text of a CSV file."""
+    """The rows (lists of values, the header first) as the text of a CSV file. No cell starts a formula."""
     f = io.StringIO(newline="")
-    csv.writer(f).writerows(rows)
+    csv.writer(f).writerows([_cell(value) for value in row] for row in rows)
     return f.getvalue()
+
+
+def _usable(frame, columns):
+    """The lines as they are, or ValueError: their ids are printed, and the work grows with their length."""
+    for column in columns:
+        bad = next((text for text in frame[column].astype(str) if CONTROL.search(text)), None)
+        if bad is not None:
+            raise ValueError(f"{column} {bad!r} holds a control character")
+    if not frame.geometry.length.sum() <= MAX_LINES_M:
+        raise ValueError(f"the lines are longer than {MAX_LINES_M / 1000:g} km together")
+    return frame
+
+
+def _read_gpkg(path, name):
+    """A layer of a GeoPackage. GDAL goes by the content, not by the file name: another format could send it
+    to other files or to the network."""
+    with open(path, "rb") as f:
+        if f.read(16) != b"SQLite format 3\0":
+            raise ValueError("it is not a GeoPackage")
+    return common.read_gpkg(path, name)
+
+
+def open_raster(path):
+    """A raster as common.Surface. Raises one of UNREADABLE, also for a file that is not a GeoTIFF by its
+    content (see `_read_gpkg`) and for one that is too large to hold in memory."""
+    with open(path, "rb") as f:
+        if f.read(4) not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+            raise ValueError(f"{path} is not a GeoTIFF")
+    with rasterio.open(path) as source:
+        if source.width * source.height > MAX_CELLS:
+            raise ValueError(f"{path} has {source.width} x {source.height} cells, more than {MAX_CELLS}. Cut it "
+                             "to the land.")
+    return common.Surface.open_raster(path)
 
 
 def write_files(out, files):
@@ -91,9 +152,11 @@ def write_files(out, files):
         contents = [text.encode("utf-8") for text in files.values()]
         out.mkdir(parents=True, exist_ok=True)
         for part, content in zip(parts.values(), contents):
-            part.write_bytes(content)
+            part.unlink(missing_ok=True)
+            with open(part, "xb") as f:    # "x": never through a link that somebody left under this name
+                f.write(content)
         for target, part in parts.items():
-            earlier = target.read_bytes() if target.exists() else None
+            earlier = target.read_bytes() if target.is_file() else None
             os.replace(part, target)
             replaced[target] = earlier
     except (OSError, UnicodeEncodeError) as error:
@@ -105,7 +168,7 @@ def write_files(out, files):
         raise PlanError(f"The output cannot be written to {out}: {error}", 1) from None
     finally:
         for part in parts.values():
-            if part.exists():
+            if part.is_file():
                 part.unlink()
 
 
@@ -121,11 +184,12 @@ class Plan:
         self.id, self.family, self.ok = info["id"], info["family"], bool(info["ok"])
         self.draft = not self.ok
         self.name = f"draft-{self.family}" if self.draft else self.family
-        self.label = f"{'DRAFT ' if self.draft else ''}{summary['name']} – {info['title']}"
+        self.site = CONTROL.sub("", summary["name"])
+        self.label = CONTROL.sub("", f"{'DRAFT ' if self.draft else ''}{self.site} – {info['title']}")
         self.crs, self.use = summary["crs"], summary["answers"]["use"]
         self.tree_spacing_m = info["tree_spacing_m"]
         self._files = info["file_sha256"]
-        rows = common.read_gpkg(self._checked("pattern.gpkg"), "rows")
+        rows = _usable(_read_gpkg(self._checked("pattern.gpkg"), "rows"), ("id", "block_id"))
         order = sorted(range(len(rows)), key=lambda i: (common.natural_key(rows.block_id.iloc[i]),
                                                         int(rows.k.iloc[i]), common.natural_key(rows.id.iloc[i])))
         rows = rows.iloc[order].reset_index(drop=True)
@@ -154,8 +218,8 @@ class Plan:
             return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
         path = self._checked(file)
         try:
-            return common.read_gpkg(path, name)    # a missing layer raises too
-        except UNREADABLE as error:
+            return _usable(_read_gpkg(path, name), ("id",))    # a missing layer raises too
+        except MISSHAPEN as error:
             raise PlanError(f"{path} cannot be read: {error}", 1) from None
 
     @cached_property
@@ -173,7 +237,7 @@ class Plan:
         """The land as one geometry, in the plan's projection."""
         path = self.folder / "data" / "boundary.gpkg"
         try:
-            return shapely.union_all(common.read_gpkg(path, "boundary").geometry.values)
+            return shapely.union_all(_read_gpkg(path, "boundary").geometry.values)
         except UNREADABLE as error:
             raise PlanError(f"{path} cannot be read: {error}", 1) from None
 
@@ -197,9 +261,15 @@ class Plan:
 
     def trees(self):
         """The tree positions: on every row from its first vertex, one every `tree_spacing_m`,
-        numbered from 1 (the rule of the run's own tree table). Empty for subsoiling."""
+        numbered from 1 (the rule of the run's own tree table). Empty for subsoiling. Raises PlanError
+        with code 1 for a spacing that is no length or gives an absurd number of trees."""
         table = []
         if self.use != "subsoiling":
+            spacing = self.tree_spacing_m
+            if not (isinstance(spacing, (int, float)) and math.isfinite(spacing) and spacing > 0
+                    and self.rows.geometry.length.sum() / spacing <= MAX_TREES):
+                raise PlanError(f"The tree spacing of the plan ({spacing!r} m) is no length above 0, or it gives more "
+                                f"than {MAX_TREES} trees.", 1)
             for r in self.rows.itertuples():
                 at = np.arange(0, r.geometry.length + 1e-9, self.tree_spacing_m)
                 table.extend((r.row_no, r.id, i, p)
@@ -226,7 +296,10 @@ def load(folder, plan=None, draft=False) -> Plan:
         summary = json.loads(file.read_text(encoding="utf-8"))
         sketch, plans, recommended = summary["sketch"], summary["plans"], summary["recommended"]
         for p in plans:
-            p["id"], p["family"], p["ok"]
+            p["ok"]
+            for key in ("id", "family"):
+                if not PLAN_NAME.fullmatch(p[key]):
+                    raise ValueError(f"{p[key]!r} is not a plan name")
     except MISSHAPEN as error:
         raise PlanError(f"{file} cannot be read as the summary of a make_plan run: {error!r}", 1) from None
     if sketch:

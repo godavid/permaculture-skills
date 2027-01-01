@@ -60,6 +60,7 @@ import common
 import plan_io
 
 STEP_M = 2.0
+MAX_SAMPLES = 10_000_000      # more is a slip in --step (own convention)
 CSV_FIELDS = ["row_no", "row", "kind", "length_m", "planned_level_m", "max_dev_m", "p90_dev_m", "mean_abs_dev_m",
               "within_tol_share", "worst_at_m"]
 FIELD_NOTE = ("A height in the terrain model is not a level in the field: the vertical error of the model adds to "
@@ -75,7 +76,7 @@ def open_surface(path, config):
     if not Path(path).is_file():
         raise bad_input(f"No raster here: {path}.")
     try:
-        surface = common.Surface.open_raster(path)
+        surface = plan_io.open_raster(path)
         with rasterio.open(path) as source:
             unit = source.units[0]
     except plan_io.UNREADABLE as error:
@@ -86,6 +87,15 @@ def open_surface(path, config):
     if not common.metric_or_unmarked(unit):
         raise bad_input(f"{path}: the unit of the heights is {unit!r}. Convert them to metres.")
     return surface
+
+
+def shown_path(path, folder):
+    """The raster as the report names it: inside the run folder, else the file name alone. The report goes to
+    other people, and a full path would tell them about this computer."""
+    try:
+        return path.resolve().relative_to(folder.resolve()).as_posix()
+    except ValueError:
+        return path.name
 
 
 def guide_levels(plan):
@@ -140,6 +150,8 @@ def measure(a):
     if not (math.isfinite(step) and step > 0):
         raise bad_input("--step must be a length above 0 m.")
     plan = plan_io.load(a.folder, a.plan, draft=True)
+    if plan.rows.geometry.length.sum() / step > MAX_SAMPLES:
+        raise bad_input(f"--step {step:g} gives more than {MAX_SAMPLES} samples. Use a longer step.")
     tolerance = a.tolerance if a.tolerance is not None else float(common.value(plan.config, "guidelines.contour_tol_m"))
     if not (math.isfinite(tolerance) and tolerance >= 0):
         raise bad_input("The tolerance must be a length of 0 m or more.")
@@ -210,7 +222,7 @@ def measure(a):
     return {
         "plan": plan.label, "plan_id": plan.id, "name": plan.name, "draft": plan.draft, "drawing": plan.fingerprint,
         "out": str(Path(a.out) if a.out else plan.folder / "result"),
-        "surface": str(surface_path),
+        "surface": shown_path(surface_path, plan.folder),
         "surface_note": ("another raster, given with --dem" if a.dem
                          else "the working DEM, the surface the guides were traced on"),
         "step_m": step, "tolerance_m": tolerance,

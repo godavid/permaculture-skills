@@ -8,11 +8,14 @@
 Only synthetic geometry: the lines are in the local coordinates of the conftest `project` fixture
 (x in [-240, 240], y in [0, 500]) and are written projected, like the conftest helpers do.
 """
+from contextlib import contextmanager
 import copy
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import shutil
+import threading
 
 import numpy as np
 import shapely
@@ -128,3 +131,35 @@ def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_s
     file.write_text(json.dumps(summary, indent=1), encoding="utf-8")
     record_files(folder, family)
     return folder
+
+
+@contextmanager
+def listener():
+    """A web server on this machine that answers 404. Output: (address, list of the requested paths)."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *arguments):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def remote_raster(file, address):
+    """Replace a raster with a GDAL description of a raster on a web server, under the same name."""
+    Path(file).write_text(
+        '<VRTDataset rasterXSize="9" rasterYSize="9"><VRTRasterBand dataType="Float32" band="1"><SimpleSource>'
+        f'<SourceFilename>/vsicurl/{address}/dem.tif</SourceFilename></SimpleSource></VRTRasterBand></VRTDataset>',
+        encoding="utf-8")

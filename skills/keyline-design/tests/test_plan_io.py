@@ -8,7 +8,7 @@ from shapely import LineString
 
 import common as k
 import plan_io
-from plan_folder import finished_plan, record_files
+from plan_folder import finished_plan, listener, record_files
 
 
 def line(y, x0=0.0, x1=120.0):
@@ -292,3 +292,77 @@ def test_output_that_cannot_be_written_is_code_1(project, capsys):
     assert plan_io.main([str(folder), "--out", str(folder / "taken")]) == 1
     error = capsys.readouterr().err
     assert error.startswith("Error: ") and "cannot be written" in error and "taken" in error
+
+
+@pytest.mark.parametrize("key", ["id", "family"])
+@pytest.mark.parametrize("name", ["../../outside", "/outside", "..", "a\\b", "a\x1b[2J", ""])
+def test_a_plan_name_that_is_no_plain_name_is_refused(project, tmp_path, key, name):
+    # The names become folder and file names: one with a path in it would leave the output folder.
+    folder = finished_plan(project("a"), [line(100)])
+    plans = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))["plans"]
+    plans[0][key] = name
+    edit_summary(folder, plans=plans, recommended=plans[0]["id"] or "long")
+    code_1(lambda: plan_io.load(folder), "plan.json")
+
+
+def test_a_link_beside_the_output_is_not_followed(tmp_path):
+    outside, out = tmp_path / "outside.txt", tmp_path / "out"
+    outside.write_text("mine", encoding="utf-8")
+    out.mkdir()
+    (out / ".a.csv.part").symlink_to(outside)
+    (out / "a.csv").symlink_to(outside)
+    plan_io.write_files(out, {"a.csv": "new"})
+    assert outside.read_text(encoding="utf-8") == "mine"
+    assert (out / "a.csv").read_text(encoding="utf-8") == "new" and not (out / "a.csv").is_symlink()
+    assert [f.name for f in out.iterdir()] == ["a.csv"]
+
+
+@pytest.mark.parametrize("text", ["=1+1", "+1+1", "-1+1", "@SUM(1)", "\t=1+1", ' "=1+1', "Oak;=1+1", 'Oak; "@SUM(1)'])
+def test_no_csv_cell_starts_a_formula(text):
+    (cell, number, negative), = csv.reader(plan_io.csv_text([[text, "-0.0123", -2]]).splitlines())
+    # A spreadsheet with the semicolon as separator cuts the line there, whatever the quotes say.
+    assert not any(re.match(r'[\s"]*[=+@-]', part) for part in cell.split(";")), cell
+    assert plan_io.plain(cell) == text
+    assert (number, negative) == ("-0.0123", "-2")      # numbers stay numbers
+
+
+def test_control_characters_reach_no_output(project, capsys):
+    p = project("a")
+    folder = finished_plan(p, [line(100)], passes=[line(112)])
+    edit_summary(folder, name="Site\x1b]0;title\x07\n# Heading")
+    plan = plan_io.load(folder)
+    assert plan.site == "Site]0;title# Heading" and plan.label.startswith(plan.site)
+    assert str(plan_io.PlanError("a\x1b[2J\nb", 1)) == "a?[2J\nb"
+    k.write_gpkg(folder / "plans/long/passes.gpkg", "passes", [{"id": "m1\x1b[2J", "length_m": 1.0}],
+                 [k.level_geom(line(112))], p.crs)
+    record_files(folder)
+    code_1(lambda: plan_io.load(folder).passes, "control character")
+    folder = finished_plan(p, {"K1\x1b[2J": [line(100)]})
+    code_1(lambda: plan_io.load(folder), "control character")
+
+
+def test_absurd_lengths_and_spacings_are_refused(project):
+    p = project("a")
+    folder = finished_plan(p, [line(100)])
+    for spacing in (1e-13, 0, -5, float("nan"), "5"):
+        plans = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))["plans"]
+        plans[0]["tree_spacing_m"] = spacing
+        edit_summary(folder, plans=plans)
+        code_1(lambda: plan_io.load(folder).trees(), "tree spacing")
+    folder = finished_plan(p, [line(100)], passes=[line(112, 0, 1e15)])
+    code_1(lambda: plan_io.load(folder).passes, "km")
+    folder = finished_plan(p, [line(100, 0, 1e15)], level_m=100.0)
+    code_1(lambda: plan_io.load(folder), "km")
+
+
+def test_a_file_that_only_claims_to_be_a_geopackage_is_not_opened(project):
+    # GDAL goes by the content: this description would send it to a web server.
+    folder = finished_plan(project("a"), [line(100)], passes=[line(112)])
+    with listener() as (address, asked):
+        for file, layer in (("data/boundary.gpkg", "boundary"), ("plans/long/passes.gpkg", "passes")):
+            (folder / file).write_text(
+                f'<OGRVRTDataSource><OGRVRTLayer name="{layer}"><SrcDataSource>/vsicurl/{address}/{layer}.gpkg'
+                f'</SrcDataSource><SrcLayer>{layer}</SrcLayer></OGRVRTLayer></OGRVRTDataSource>', encoding="utf-8")
+            record_files(folder)
+            code_1(lambda: getattr(plan_io.load(folder), layer), "not a GeoPackage")
+    assert asked == []

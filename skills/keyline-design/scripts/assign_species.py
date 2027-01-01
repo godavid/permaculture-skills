@@ -28,6 +28,8 @@ front for a failed plan:
   <name>-planting-list.csv  species,name,trees,rows: one line per code, sorted by code; `trees`
                             counts the planted positions, `rows` lists the numbers of the rows that
                             hold the species, separated by spaces.
+A code or a name that a spreadsheet would run as a formula ("+ Crataegomespilus") has an apostrophe
+in front in both files; the drawing shows it without.
 
 Exit codes: 0 done; 1 the folder or the assignment cannot be used, or a file cannot be written (the
 earlier files stay as they were); 2 there is no plan to use (see plan_io), for example a
@@ -55,11 +57,12 @@ def refuse(message):
 
 
 def _no_duplicates(pairs):
-    keys = [key for key, _ in pairs]
-    for key in keys:
-        if keys.count(key) > 1:
+    found = {}
+    for key, value in pairs:
+        if key in found:
             raise ValueError(f'the key "{key}" stands twice in one object')
-    return dict(pairs)
+        found[key] = value
+    return found
 
 
 def _pattern(value, where, species):
@@ -109,6 +112,8 @@ def read_assignment(file, plan):
         if not (isinstance(entry, dict) and set(entry) == {"name"}
                 and isinstance(entry["name"], str) and entry["name"].strip()):
             raise refuse(f'The species "{code}" needs a name and nothing else: {{"name": "<botanical name>"}}.')
+        if plan_io.CONTROL.search(code + entry["name"]):
+            raise refuse(f'The code or the name of the species "{code}" holds a control character.')
 
     rows = content["rows"]
     if not isinstance(rows, dict):
@@ -169,12 +174,13 @@ def main(argv=None):
             write_template(Path(a.template), plan)
             return 0
         names, patterns = read_assignment(Path(a.species), plan)
+        trees = plan.trees()
     except PlanError as error:
         print(f"Error: {error}", file=sys.stderr)
         return error.code
 
     lines, counts, held_by, empty = [], dict.fromkeys(names, 0), {code: [] for code in names}, 0
-    for t in plan.trees().itertuples():
+    for t in trees.itertuples():
         pattern = patterns[t.row_no]
         code = pattern[(t.tree - 1) % len(pattern)]
         if code == "-":

@@ -178,6 +178,14 @@ def write_lines(path, lines):
                     source=[x["source"] for x in lines])
 
 
+def clear(folder):
+    """Remove a working folder of the export. A link in its place is removed itself, never followed."""
+    if folder.is_symlink():
+        folder.unlink()
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def take_place(new, target):
     """Put the folder `new` in the place of `target`: no line of an earlier drawing stays there, and
     when it cannot be done, the earlier folder stays whole."""
@@ -185,7 +193,7 @@ def take_place(new, target):
     # A run that was stopped between the two renames left the only whole export in `old`: it is
     # removed only when something newer stands in `target`.
     if target.exists():
-        shutil.rmtree(old, ignore_errors=True)
+        clear(old)
         target.rename(old)
     try:
         new.rename(target)
@@ -193,7 +201,7 @@ def take_place(new, target):
         if old.exists():
             old.rename(target)
         raise
-    shutil.rmtree(old, ignore_errors=True)
+    clear(old)
 
 
 def transformation(transformer, crs, boundary):
@@ -359,7 +367,7 @@ def main(argv=None):
         for x in lines:
             x["lon_lat"] = wgs84(x.pop("xy"))
     polygons = [(polygon.area, shapely.transform(polygon, wgs84)) for polygon in shapely.get_parts(boundary)]
-    site = f"{mark} {plan.summary['name']}".strip()
+    site = f"{mark} {plan.site}".strip()
     srid = f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else None
 
     target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-guidance"
@@ -367,7 +375,7 @@ def main(argv=None):
     stale = plan.draft and left.is_dir()
     new = target.with_name(f".{target.name}.part")    # complete first, then it takes the place of the old folder
     try:
-        shutil.rmtree(new, ignore_errors=True)
+        clear(new)
         (new / "shapefile").mkdir(parents=True)
         info = {"tested_on_display": False, "note": NOT_TESTED, "plan": plan.id, "label": plan.label,
                 "drawing": plan.fingerprint, "draft": plan.draft, "isoxml_version": a.isoxml_version,
@@ -394,7 +402,7 @@ def main(argv=None):
                                         encoding="utf-8")
         take_place(new, target)
     except (OSError, ValueError, RuntimeError) as error:    # pyogrio raises RuntimeError subclasses
-        shutil.rmtree(new, ignore_errors=True)
+        clear(new)
         print(f"Error: the export cannot be written to {target}: {error}", file=sys.stderr)
         return common.CODE_BAD_INPUT
 

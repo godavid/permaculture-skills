@@ -325,10 +325,11 @@ and every line name starts with `DRAFT`.
 The species assignment is a JSON file of its own ([site-file.md](site-file.md#species-are-a-file-of-their-own)).
 `--template FILE` writes a starting file with the fingerprint and every row number, and never overwrites a file.
 `--species FILE` applies a filled file and writes `<name>-species.csv` (`row_no,row,tree,species,x,y,lon,lat`, one
-line per tree position) and `<name>-planting-list.csv` (`species,name,trees,rows`, one line per species code), both
-or neither. Give exactly one of the two options. A pattern repeats along the row from tree 1 and starts again in
-every row. Positions and spacing stay the plan's. The tool counts; it does not judge whether a species suits the
-site, and neither do you without a source for that site.
+line per tree position) and `<name>-planting-list.csv` (`species,name,trees,rows`, one line per species code), both or
+neither. A code or name that a spreadsheet would run as a formula (one that starts with `=`, `+`, `-` or `@`) has an
+apostrophe in front there. Give exactly one of the two options. A pattern repeats along the row from tree 1 and starts
+again in every row. Positions and spacing stay the plan's. The tool counts; it does not judge whether a species suits
+the site, and neither do you without a source for that site.
 
 ```bash
 bash <skill>/scripts/run.sh assign_species keyline-plan --template species.json
