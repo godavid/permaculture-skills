@@ -1,16 +1,31 @@
-"""Every folder in skills/ can be installed on its own, and the README lists it: python3 -m unittest discover tests"""
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["markdown-it-py==4.4.0", "pyyaml==6.0.5"]
+# ///
+"""Every folder in skills/ can be installed on its own, and the README lists it: uv run tests/test_skills.py"""
 from pathlib import Path
 import re
 import unittest
+
+from markdown_it import MarkdownIt
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())
 
 
 def header(skill):
-    """The `key: value` lines between the two `---` at the top of SKILL.md."""
-    block = re.match(r"---\n(.*?)\n---\n", (skill / "SKILL.md").read_text(encoding="utf-8"), re.S)
-    return dict(line.split(": ", 1) for line in block[1].splitlines() if ": " in line) if block else {}
+    """The YAML between the two `---` at the top of SKILL.md."""
+    return yaml.safe_load(re.match(r"---\n(.*?)\n---\n", (skill / "SKILL.md").read_text(encoding="utf-8"), re.S)[1])
+
+
+def links(page):
+    """Targets of the links and pictures on a Markdown page."""
+    for block in MarkdownIt().enable("table").parse(page.read_text(encoding="utf-8")):
+        for part in block.children or []:
+            target = part.attrGet("href") or part.attrGet("src")
+            if target:
+                yield target
 
 
 class SkillFolders(unittest.TestCase):
@@ -19,9 +34,6 @@ class SkillFolders(unittest.TestCase):
             with self.subTest(skill=skill.name):
                 self.assertTrue((skill / "SKILL.md").is_file(), "SKILL.md is missing")
                 h = header(skill)
-                for value in h.values():  # the part of YAML that needs no parser
-                    self.assertRegex(value, r"^\w", "start the value with a letter, without quotes")
-                    self.assertNotRegex(value, r":\s|:$|\s#", "': ' and ' #' have a meaning in YAML; write it otherwise")
                 self.assertRegex(skill.name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
                 self.assertEqual(h.get("name"), skill.name, "the name must equal the folder")
                 self.assertTrue(0 < len(h.get("description", "")) <= 1024, "the description needs 1 to 1024 characters")
@@ -38,8 +50,7 @@ class SkillFolders(unittest.TestCase):
         for skill in SKILLS:
             with self.subTest(skill=skill.name):
                 for page in skill.rglob("*.md"):
-                    text = page.read_text(encoding="utf-8")
-                    for link in re.findall(r"\]\(\s*<?([^)>\s]+)", text) + re.findall(r"(?m)^ {0,3}\[[^\]]+\]:\s*<?([^>\s]+)", text):
+                    for link in links(page):
                         path = link.split("#")[0]
                         if not path or re.match(r"[a-z]+:", path):
                             continue
