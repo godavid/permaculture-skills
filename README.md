@@ -1,39 +1,99 @@
 # Permaculture skills
 
-Skills for coding agents (Claude Code, Codex and others that read `SKILL.md`) that help people design land.
+**Plan tree rows that follow the shape of your land. Ask your AI assistant in plain words, and get a measured map that you
+can take out to the field.**
 
-> **Experimental.** The plans are measured against clear geometric rules, but nobody has shown yet that they are better
-> than what a good designer draws by hand. Check every level on site before you dig or plant.
+![A hillside seen from the air, with yellow tree rows curving around it and blue lines where water runs](docs/images/liget-tree-rows.webp)
 
-| Skill | What it does |
-|---|---|
-| [`keyline-design`](skills/keyline-design/SKILL.md) | From a property outline to two or three measured keyline row plans, with a map and files for GPS and GIS. No keyline knowledge needed; experts can override every step. |
-| [`keyline-simulation`](skills/keyline-simulation/SKILL.md) | Lets rain fall on finished plans and compares how much water soaks in, and how evenly. Runs only when you ask for it. |
+*This is Liget, our pasture in northern Hungary: a real drone survey, shown in 3D with the height exaggerated and the
+colours brightened. Blue: where rainwater gathers. Yellow: the tree rows we plan to plant.*
 
-## Install
+## Why rows that curve?
+
+Rain that falls on a slope does not stay where it lands. It runs into the small valleys and rushes off, while the ridges
+between them dry out. Straight rows ignore this.
+
+**Keyline design** works with it. The Australian farmer P. A. Yeomans developed it in the 1950s. You find the spot in each
+valley where the steep part flattens out, the *keypoint*, and lay out the rows from there. The rows stay almost level. On
+suitable ground their slight fall leads water from the wet valley towards the drier ridge. Not every hill behaves so, which
+is why each row is checked. Trees, grazing animals and machines then share the same field.
+
+Drawing such a plan by hand takes training, a good height map and a lot of patience. These skills let you start with
+an outline of your land and a few plain questions.
+
+## From a photo to a plan
+
+| 1. The land today | 2. Where the water goes | 3. The tree rows |
+|---|---|---|
+| ![Liget from above: open grassland on a hillside](docs/images/liget-1-photo.webp) | ![The same land with blue valley lines and three orange keypoints](docs/images/liget-2-water.webp) | ![The same land with 62 yellow tree rows](docs/images/liget-3-rows.webp) |
+| 31.5 hectares of open pasture, photographed by drone in November 2026. | The skill reads the height map and finds the valleys (blue) and the keypoints (orange). The one on the left sits high up, where its valley is still too faint to draw. | 62 rows, 8.75 km in all, 25 m apart, so that the hay machines still fit. Room for about 2,200 trees. |
+
+Liget is where we use the skills ourselves. These rows are a plan, not planted yet. [More about Liget](https://liget.remeny.farm)
+(in Hungarian).
+
+## What you get
+
+- **Two or three plans to choose from**, with a recommendation and the reason for it. If none is good enough, it says so.
+- **A map** that marks the risky stretches: too steep, or leading water the wrong way.
+- **Files for the field**: for your phone, for a GPS, for mapping software, and a list of points to mark out with stakes.
+- **Every row measured**, not drawn by eye: its slope, its curves, and whether your tractor can follow it.
+
+You do not need to know keyline design. If you do, you can override every step.
+
+## Try it
+
+You need an AI assistant that can run programs on your computer, such as [Claude Code](https://claude.com/claude-code) or
+Codex. A *skill* is an add-on that teaches your assistant one job. Install [Node.js](https://nodejs.org), open a terminal (a
+window for typed commands) and paste:
 
 ```bash
 npx skills add godavid/permaculture-skills
 ```
 
-Or copy a folder from `skills/` into your agent's skills folder. Both skills need [`uv`](https://docs.astral.sh/uv/);
-the simulation also needs a C++17 compiler (`clang++` or `g++`).
+Then ask, in any language:
 
-Then ask your agent, in any language: *"Make a keyline plan for my land"*, and give it the outline of the land.
+> Make a keyline plan for my land. Here is the outline.
 
-## What you need
+It asks what the land is for, how wide your machines are and what must stay clear. If you do not know an answer, it
+suggests one.
 
-- **An outline of the land**: KML from Google Earth, GeoJSON or GeoPackage.
-- **A terrain model with cells of 1 m or finer.** The skill downloads one where an open survey exists (automatic for the
-  United States and the Netherlands, [a list for other countries](skills/keyline-design/references/terrain-sources.md)).
-  Elsewhere a drone survey will do. With coarser data you get a sketch of valleys, ridges and possible keypoints, not rows.
+**Have these ready:**
 
-## Improve it
+- **The outline of your land.** Draw it in [Google Earth](https://earth.google.com) and save it as KML. GeoJSON and
+  GeoPackage work too.
+- **A detailed height map** of the bare ground, with a height at least every metre. The skill downloads it in the Netherlands
+  and parts of the United States. Elsewhere your assistant looks for
+  [a national source](skills/keyline-design/references/terrain-sources.md); not every country has a free one. A drone survey
+  works too. With coarser data you get a sketch of valleys and ridges, but no rows.
+- **[`uv`](https://docs.astral.sh/uv/)**, a free tool that runs the calculations. Your assistant can help you install it.
 
-Better drawing rules, a better water model, more terrain sources, a test site from your country: all welcome.
-[CONTRIBUTING.md](CONTRIBUTING.md) says how a change is measured.
+## The two skills
+
+| Skill | What it does |
+|---|---|
+| [`keyline-design`](skills/keyline-design/SKILL.md) | Turns the outline of your land into measured row plans, with a map and files for the field. |
+| [`keyline-simulation`](skills/keyline-simulation/SKILL.md) | Lets a rainstorm fall on the finished plans in a computer model, and compares how much water soaks in and how evenly. Runs only when you ask. Also needs Linux or macOS and a C++17 compiler (`c++`). |
+
+You can also copy a folder from `skills/` into your assistant's own skills folder.
+
+## What it cannot promise
+
+This is **experimental**. The plans are measured against clear geometric rules, but nobody has shown yet that they are
+better than what a good designer draws by hand, or that they save any water on a real field.
+
+Before you dig or plant, check the levels on site, look for buried pipes and cables, and ask about permits. Try one group of
+rows first.
+
+## Help us make it better
+
+You do not have to be a programmer. A place where the plan came out wrong is as useful as code:
+[open an issue](https://github.com/godavid/permaculture-skills/issues) with a picture and say what you would draw instead.
+Issues are public, so share only land you are happy for everyone to see.
+Better drawing rules, a better water model and height maps from more countries are welcome too.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how a change is tested.
 
 ## Sources and licence
 
-The method follows P. A. Yeomans' keyline plan and later practice; [rules.md](skills/keyline-design/references/rules.md)
-lists the rules, their sources and what is disputed. Code and text: [MIT](LICENSE). Terrain data keep their own licences.
+The method follows P. A. Yeomans' keyline plan and later practice. [rules.md](skills/keyline-design/references/rules.md)
+lists the rules, where they come from and what is disputed. Code and text: [MIT](LICENSE). Terrain data keep their own
+licences.
