@@ -1008,9 +1008,11 @@ def keep_reference(path, data):
 
 def reference_note(ref):
     kept = ref["cells_count"] - ref["excluded_count"]
-    return (f"Terrain minus reference, {kept:,} cells of {ref['grid_m']:g} m after excluding "
-            f"{ref['excluded_count']:,} outliers and skipping {ref['incomplete_count']:,} incomplete cells. "
-            f"Mean difference {ref['mean_diff_m']:+.3f} m. The fitted plane tilts {ref['flat_tilt_pct']:.4f}% "
+    incomplete, excluded = ref["incomplete_count"], ref["excluded_count"]
+    return (f"Terrain minus reference on {kept:,} cells of {ref['grid_m']:g} m. "
+            f"Skipped {incomplete:,} incomplete cell{'s' if incomplete != 1 else ''} "
+            f"and excluded {excluded:,} outlier{'s' if excluded != 1 else ''}. "
+            f"Mean difference {ref['mean_diff_m']:+.4f} m. The fitted plane tilts {ref['flat_tilt_pct']:.4f}% "
             f"(limit {ref['limit_pct']:g}%). The curved part of a separate quadratic fit spans "
             f"{ref['trough_m']:.3f} m. A small tilt can hide a bowl or a dome. "
             "The comparison does not correct the terrain. Check levels independently on site.")

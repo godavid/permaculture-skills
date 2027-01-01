@@ -37,7 +37,9 @@ def test_reference_follows_the_plan_and_its_stake_sheets(tmp_path, capsys):
     assert ref["flat_tilt_pct"] == pytest.approx(.5) and ref["tilt_ok"] is False
 
     note, = (r for r in plan["reasons"] if "Terrain minus reference" in r)
-    assert "+1.250 m" in note and "0.5000%" in note and "limit 0.35%" in note
+    assert "+1.2500 m" in note and "0.5000%" in note and "limit 0.35%" in note
+    single = m.reference_note(dict(ref, incomplete_count=1, excluded_count=1))
+    assert "1 incomplete cell and excluded 1 outlier." in single
     assert note in (out / "decisions.md").read_text(encoding="utf-8")
     warning, = (w for w in base["warning"] if "tilt measured from the reference" in w)
     assert "0.500%" in warning and "above" in warning and "owner" not in warning
@@ -69,7 +71,7 @@ def test_a_small_tilt_can_hide_curvature(tmp_path, bowl):
     if bowl:
         assert "0.900 m" in note and "bowl" in note
     else:
-        assert ref["mean_diff_m"] == pytest.approx(-1.25) and "-1.250 m" in note
+        assert ref["mean_diff_m"] == pytest.approx(-1.25) and "-1.2500 m" in note
 
 
 @pytest.mark.parametrize("error", ["local GeoTIFF", "EPSG:32632"])
