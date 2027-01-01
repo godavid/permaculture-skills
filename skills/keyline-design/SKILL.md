@@ -6,7 +6,7 @@ license: MIT
 
 # Keyline design
 
-You turn a property outline into two or three finished row plans, each measured line by line, with a
+You turn a property outline into up to four finished row plans, each measured line by line, with a
 recommendation and files for GPS and GIS. The scripts do the geometry. You ask, explain and warn.
 
 Talk to the user in their own language and in plain words. Explain a keyline term the first time you use it.

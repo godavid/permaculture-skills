@@ -481,6 +481,8 @@ FAMILIES = {
               "More and shorter rows, more turning."),
     "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
              "Fewer trees, less work in the rows."),
+    "gap": ("Minimum gap", "The lower end of the target spacing also applies between groups, including row tips. "
+            "Wider gaps and open ground can remain."),
 }
 FIT = ["--local", "--rim-offset-shift", "--new-turn-area"]
 TIGHT = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=2.0)
@@ -503,7 +505,7 @@ def bundle_gap(width, spacing, tolerance):
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
     tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
-    changes = {**rule, **STYLES[style][0], "bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance)}
+    changes = {"bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance), **rule, **STYLES[style][0]}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -719,10 +721,50 @@ def draw_all(project, a, workers):
     return results
 
 
+def gap_trial(project, a, water):
+    """Try one narrower set of parallel rows when the Water first layout misses the requested gap."""
+    if not water or not water["ok"] or "bundle.wedge_min_spacing_m" in project.fixed:
+        return None
+    layout = water["layout"]
+    minimum = a["spacing"] - layout["tolerance_m"]
+    if layout["closest_m"] is None or layout["closest_m"] >= minimum or minimum < a["width"]:
+        return None
+    # Give a new contour a chance after one offset on either side. Include shorter
+    # guides in the first pass without changing the minimum length of a finished row.
+    rule = dict(water["rule"], bundle__wedge_min_spacing_m=minimum,
+                block__max_offset_shift_m=min(a["spacing"], float(k.value(project.config, "block.max_offset_shift_m"))),
+                bundle__long_row_m=min(float(k.value(project.config, "bundle.long_row_m")),
+                                       2 * float(k.value(project.config, "pattern.min_row_length_m"))))
+    for key in ("block__max_offset_shift_m", "bundle__long_row_m"):
+        if key.replace("__", ".") in project.fixed:
+            rule[key] = float(k.value(project.config, key.replace("__", ".")))
+    trial = draw(project, a, "gap", rule, water["style"])
+    project.reasons.append(f"The closest rows in Water first are {layout['closest_m']:.2f} m apart. "
+                           f"We also tried keeping at least {minimum:g} m between all rows. "
+                           f"The offset limit was {rule['block__max_offset_shift_m']:g} m and the long-row "
+                           f"threshold was {rule['bundle__long_row_m']:g} m.")
+    if not trial["ok"]:
+        trial["skip_reason"] = "The minimum gap trial did not produce a drawing that passed the row checks."
+    elif trial["rows"] < 2:
+        trial["skip_reason"] = "Too few rows to compare spacing in the minimum gap trial."
+    else:
+        trial["layout"] = layout_checks(project, trial)
+        actual = trial["layout"]["closest_m"]
+        if actual is not None and (not math.isfinite(actual) or actual < minimum):
+            trial["skip_reason"] = "The finished rows in the minimum gap trial still come too close."
+        elif not math.isfinite(trial["risk_share"]) or trial["risk_share"] > TOO_RISKY:
+            trial["skip_reason"] = f"The minimum gap trial exceeded {TOO_RISKY:.0%} risky length."
+    return trial
+
+
 def risk_text(share):
-    """Keep a marginal breach of the recommendation limit visible after rounding."""
+    """Do not round away a short stretch or the side of the recommendation limit."""
     text = f"{share:.1%}"
-    return f"over {TOO_RISKY:.0%}" if share > TOO_RISKY and text == f"{TOO_RISKY:.1%}" else text
+    if share > 0 and text == "0.0%":
+        return "under 0.1%"
+    if share != TOO_RISKY and text == f"{TOO_RISKY:.1%}":
+        return f"{'over' if share > TOO_RISKY else 'under'} {TOO_RISKY:.0%}"
+    return text
 
 
 def best(results, reasons=None):
@@ -782,7 +824,7 @@ def recommend(plans):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
     elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
         pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
-                             f"of which {long['risk_share']:.0%} would be too steep or lead water towards a valley."
+                             f"of which {risk_text(long['risk_share'])} would be too steep or lead water towards a valley."
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
         pick = min(passing.values(), key=lambda p: p["risk_share"])
@@ -790,8 +832,8 @@ def recommend(plans):
     if pick["risk_share"] > TOO_RISKY:
         return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
-    if pick["risk_share"] >= 0.005:
-        text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
+    if pick["risk_share"] > 0:
+        text += (f" In this plan {risk_text(pick['risk_share'])} of the length is too steep or leads water towards a valley. "
                  "It is marked red on the map: do not rip there.")
     return pick["id"], text
 
@@ -912,13 +954,21 @@ def make(site_file, out, workers, terrain_source="auto"):
         plans = best(results, project.reasons)
         if not plans:
             raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
-        for family in set(FAMILIES) - {p["family"] for p in plans}:
+        for family in sorted(set(FAMILIES) - {"gap"} - {p["family"] for p in plans}):
             error = next((r["error"] for r in results if r["family"] == family and "error" in r), "no row fits")
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
+        for plan in plans:
+            plan["layout"] = layout_checks(project, plan)
+        trial = gap_trial(project, a, next((p for p in plans if p["family"] == "water"), None))
+        if trial:
+            results.append(trial)
+            if "skip_reason" in trial:
+                project.reasons.append(trial["skip_reason"])
+            else:
+                plans.append(trial)
         choice, text = recommend(plans)
         for plan in plans:
             plan["risk_text"] = risk_text(plan["risk_share"])
-            plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:
