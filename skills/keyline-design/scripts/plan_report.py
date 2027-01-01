@@ -54,19 +54,20 @@ def path_data(geometries, ox, oy):
     return "".join(parts)
 
 
-def exports(project, summary, plan, folder):
+def exports(project, summary, plan, folder, source):
     """KML and GPX in longitude/latitude for phones and GPS, GeoPackage in the site's own projection."""
-    source = project.folder / "plans" / plan["id"]
-    rows = project.layer(f"plans/{plan['id']}/pattern.gpkg", "rows").sort_values("id")
+    rows = project.layer(source / "pattern.gpkg", "rows").sort_values("id")
     draft = "" if plan["ok"] else "DRAFT "
+    note = ("Draft. Do not mark out. " if draft else "") + "Check levels on site before ripping, digging or planting."
     name = plan["family"] if plan["ok"] else f"draft-{plan['family']}"
     label = f"{draft}{summary['name']} – {plan['title']}"
-    red = project.layer(f"plans/{plan['id']}/no-rip.gpkg", "do_not_rip")
+    red = project.layer(source / "no-rip.gpkg", "do_not_rip")
     lines = [(title, css, [(f"{x:.7f}", f"{y:.7f}") for x, y in shapely.get_coordinates(r.geometry)])
              for frame, title_of, css in ((rows, "{}Row {}", "row"), (red, "{}DO NOT RIP {}", "red"))
              for r in frame.to_crs(4326).itertuples() for title in [title_of.format(draft, r.id)]]
     marks = "".join(
-        f"<Placemark><name>{xml(n)}</name><styleUrl>#{css}</styleUrl><LineString><tessellate>1</tessellate><coordinates>"
+        f"<Placemark><name>{xml(n)}</name><description>{note}</description><styleUrl>#{css}</styleUrl>"
+        "<LineString><tessellate>1</tessellate><coordinates>"
         + " ".join(f"{x},{y}" for x, y in c) + "</coordinates></LineString></Placemark>" for n, css, c in lines)
     (folder / f"{name}-rows.kml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
@@ -74,25 +75,37 @@ def exports(project, summary, plan, folder):
         '<Style id="row"><LineStyle><color>ff3f7a1f</color><width>3</width></LineStyle></Style>'
         '<Style id="red"><LineStyle><color>ff1b35d1</color><width>6</width></LineStyle></Style>'
         f"{marks}</Document></kml>\n", encoding="utf-8")
-    tracks = "".join(f"<trk><name>{xml(n)}</name><trkseg>"
+    tracks = "".join(f"<trk><name>{xml(n)}</name><desc>{note}</desc><trkseg>"
                      + "".join(f'<trkpt lat="{y}" lon="{x}"/>' for x, y in c) + "</trkseg></trk>" for n, _, c in lines)
     (folder / f"{name}-rows.gpx").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="keyline-design" '
         f'xmlns="http://www.topografix.com/GPX/1/1">{tracks}</gpx>\n', encoding="utf-8")
     files = [f"{name}-rows.kml", f"{name}-rows.gpx"]
     # The working file's own rip layers follow another rule than do_not_rip; two answers would confuse.
-    for layer, _ in pyogrio.list_layers(source / "pattern.gpkg"):
-        if layer not in ("rips", "no_rip"):
-            data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
-            pyogrio.write_dataframe(data, folder / f"{name}-plan.gpkg", layer=layer, driver="GPKG")
-    files.append(f"{name}-plan.gpkg")
-    for original, copy in (("passes.gpkg", "passes.gpkg"),
-                           ("stakeout-stake_points.csv", "stakes.csv")):
-        if (source / original).exists():
-            shutil.copyfile(source / original, folder / f"{name}-{copy}")
-            files.append(f"{name}-{copy}")
+    package = folder / f"{name}-plan.gpkg"
+    for layer, geometry in pyogrio.list_layers(source / "pattern.gpkg"):
+        if layer in ("rips", "no_rip", "stake_points") or (draft and geometry in ("Point", "MultiPoint")):
+            continue
+        data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
+        if layer == "rows":
+            data = data.drop(columns="rip_length_m", errors="ignore")
+        pyogrio.write_dataframe(data, package, layer=layer, driver="GPKG")
+    files.append(package.name)
+    if (source / "passes.gpkg").exists():
+        shutil.copyfile(source / "passes.gpkg", folder / f"{name}-passes.gpkg")
+        files.append(f"{name}-passes.gpkg")
     if len(red):
-        red.to_file(folder / f"{name}-plan.gpkg", layer="do_not_rip", driver="GPKG")
+        red.to_file(package, layer="do_not_rip", driver="GPKG")
+    if not plan["ok"]:
+        return files
+    # A failed check may leave both working files behind. Issue only the pair retained at verification.
+    checked = getattr(project, "checked_stakes", {}).get(plan["id"])
+    if plan.get("stakes_ok") is True and "stakes_error" not in plan and checked is not None:
+        table, points = checked
+        # on_rip refers to the working rips, not to the final do_not_rip map.
+        points.drop(columns="on_rip", errors="ignore").to_file(package, layer="stake_points", driver="GPKG")
+        (folder / f"{name}-stakes.csv").write_bytes(table)
+        files.append(f"{name}-stakes.csv")
     if summary["answers"]["use"] != "subsoiling":
         table = []
         for r in rows.itertuples():
@@ -113,7 +126,7 @@ def nice(length):
     return max(b * base for b in (1, 2, 5) if b * base <= length)
 
 
-def write(project, summary):
+def write(project, summary, drawings):
     folder = project.folder / "result"
     folder.mkdir()
     land = shapely.union_all(project.layer("data/boundary.gpkg", "boundary").geometry.values)
@@ -135,9 +148,9 @@ def write(project, summary):
            layer("ridge", "base/landform.gpkg", "ridge_lines", near=True),
            layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
     for p in summary["plans"]:
-        source = f"plans/{p['id']}"
+        source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
-        p["files"] = exports(project, summary, p, folder)
+        p["files"] = exports(project, summary, p, folder, source)
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")
@@ -150,7 +163,7 @@ def write(project, summary):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     if len(points):
         chosen = project.config["decisions"].get("keypoints", {}).get("value", [])
-        points = points[points.id.isin(chosen)] if chosen else points[
+        points = points[points.id.isin(chosen)] if not summary["sketch"] else points[
             (points.type_name == "A") & (points.at_mouth == 0) & points.within(clip)]
     width, height = x1 - x0, y1 - y0
     r = max(width, height) / 130
@@ -224,8 +237,10 @@ def bullets(texts):
 
 
 def compare(plans, subsoiling, limit, limits_changed):
-    passed = "passed, with limits changed by the expert" if limits_changed else "all passed"
-    fields = [("Checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
+    passed = "passed, with limits changed by the expert" if limits_changed else "passed"
+    fields = [("Row checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
+              ("Stake-out points", lambda p: f"{p['stake_count']:,} checked"
+               if p.get("stakes_ok") and f"{p['family']}-stakes.csv" in p["files"] else "no stakes issued"),
               ("Rows", lambda p: f"{p['rows']}"),
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
@@ -295,7 +310,7 @@ def page(s, svg, width, height):
     kept = "<h2>Kept clear</h2>" + bullets(s["avoided"]) if s["avoided"] else ""
     care = bullets([
         "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
-        "Walk the keypoints after heavy rain. Water slows down there, and the soil is deeper and wetter.",
+        "Walk the keypoints after heavy rain. Check where water slows down and whether the soil is deeper and wetter.",
         "Ask about buried pipes and cables, and about permits, before you rip or dig.",
         "The method is experimental. Try one group of rows first and watch where the water goes."])
     data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
