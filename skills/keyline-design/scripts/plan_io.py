@@ -61,7 +61,10 @@ def parser(description):
 
 
 class Plan:
-    """One plan of a finished run. Make it with `load`."""
+    """One plan of a finished run. Make it with `load`.
+
+    `config`, `boundary`, `passes` and `do_not_rip` are read at their first use: a file that cannot
+    be read raises PlanError with code 1 there, not in `load`."""
 
     def __init__(self, folder, summary, info):
         self.folder, self.summary, self.info = folder, summary, info
@@ -84,9 +87,12 @@ class Plan:
 
     def _layer(self, file, name):
         path = self._source / file
-        if name not in common.gpkg_layers(path):
-            return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
-        return common.read_gpkg(path, name)
+        try:
+            if name not in common.gpkg_layers(path):
+                return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
+            return common.read_gpkg(path, name)
+        except UNREADABLE as error:
+            raise PlanError(f"{path} cannot be read: {error}", 1) from None
 
     @cached_property
     def config(self):
@@ -99,7 +105,11 @@ class Plan:
     @cached_property
     def boundary(self):
         """The land as one geometry, in the plan's projection."""
-        return shapely.union_all(common.read_gpkg(self.folder / "data" / "boundary.gpkg", "boundary").geometry.values)
+        path = self.folder / "data" / "boundary.gpkg"
+        try:
+            return shapely.union_all(common.read_gpkg(path, "boundary").geometry.values)
+        except UNREADABLE as error:
+            raise PlanError(f"{path} cannot be read: {error}", 1) from None
 
     @cached_property
     def passes(self):

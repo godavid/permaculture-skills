@@ -111,6 +111,27 @@ def test_present_layers_are_read(project):
     assert guides.id.tolist() == ["K1"] and guides.level_m.tolist() == [123.5]
 
 
+def test_unreadable_layers_give_code_1(project):
+    folder = finished_plan(project("a"), [line(100), line(125)], passes=[line(112)], do_not_rip=[line(100, 40, 60)])
+    plan = plan_io.load(folder)
+    (folder / "plans/long/passes.gpkg").write_text("not a GeoPackage", encoding="utf-8")
+    (folder / "plans/long/no-rip.gpkg").write_text("not a GeoPackage", encoding="utf-8")
+    (folder / "data/boundary.gpkg").unlink()
+    for layer in ("passes", "do_not_rip", "boundary"):
+        with pytest.raises(plan_io.PlanError) as error:
+            getattr(plan, layer)
+        assert error.value.code == 1 and "cannot be read" in str(error.value)
+
+
+def test_the_same_family_replaces_the_plan(project):
+    p = project("a")
+    finished_plan(p, [line(100), line(125)], passes=[line(112)], do_not_rip=[line(100, 40, 60)])
+    folder = finished_plan(p, [line(100)])
+    plan = plan_io.load(folder)
+    assert len(plan.rows) == 1 and len(plan.passes) == 0 and len(plan.do_not_rip) == 0
+    assert [x["id"] for x in plan.summary["plans"]] == ["long"]
+
+
 def test_a_second_family_adds_a_plan(project):
     p = project("a")
     finished_plan(p, [line(100)])

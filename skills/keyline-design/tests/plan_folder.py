@@ -11,6 +11,7 @@ Only synthetic geometry: the lines are in the local coordinates of the conftest 
 import copy
 import json
 from pathlib import Path
+import shutil
 
 import numpy as np
 import shapely
@@ -54,6 +55,7 @@ def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_s
     """
     folder = Path(p.root_dir)
     source = folder / "plans" / family
+    shutil.rmtree(source, ignore_errors=True)    # the same family replaces the plan: no layer of the old one stays
     bundles = rows if isinstance(rows, dict) else {"K1": list(rows)}
     positions = k if isinstance(k, dict) else {} if k is None else {"K1": list(k)}
 
