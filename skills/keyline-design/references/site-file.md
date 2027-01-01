@@ -106,8 +106,9 @@ row during fitting, in which case the point is in `unused_points`.
 
 ### Check why one drawing survived
 
-The planner tries two styles for each layout. It tries smoother pairs only if neither passes the row
-checks. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
+The planner tries two styles each for Long rows, Water first and Wider alleys. If both styles of a
+layout fail the row checks it tries a smoother pair. Minimum gap uses the selected Water first
+style once. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
 95% to 100% of the longest remaining length it prefers the smaller risky share, then the longer
 drawing. If every drawing fails, the one with the fewest reported problems is a draft.
 
