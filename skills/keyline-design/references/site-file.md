@@ -194,8 +194,10 @@ the piece and records `gradient_p90` or `gradient_max`. These are local choices 
 The planner does not try every combination of end positions. The full set of checks still runs
 on the resulting drawing.
 
-`approach_trim_m` gives the extra length removed for approaches and `gradient_trim_m` the length
-of whole pieces rejected at this check, including the part a turn would have used.
+`approach_trim_m` measures cuts for headland space. For a surviving piece, `gradient_trim_m`
+counts any further cut from the first clear position to the first one that also passes the
+gradient check. The reason records the limit missed at that first clear position. If the planner
+rejects a whole piece for its gradient, the total includes its full length, counting it only once.
 After export, each new approach must still
 fit the saved headlands over its full length and width, including after subtracting nearby
 row strips. The check uses the narrower headland width for infill rows. Look for `inward_m`

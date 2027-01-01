@@ -134,6 +134,7 @@ def _place_turn(g, i, approach, a, b, free, half, P, blocked, gradient=None):
     path = shapely.LineString([*(g if i else g.reverse()).coords, *approach[1:]])
     room = max(0., b - a - P.min_row)
     reason = "headland"
+    first_clear = None
     for shift in np.linspace(0., room, math.ceil(2 * room / P.step) + 1):
         station = g.length - shift
         turn = substring(path, station, station + P.turn_area)
@@ -149,9 +150,11 @@ def _place_turn(g, i, approach, a, b, free, half, P, blocked, gradient=None):
         entry = substring(path, max(0., station - 2 * max(m.STEPS)), station + P.turn_area)
         if _can_follow(turn, P) and _can_follow(entry, P):
             if gradient is not None and (fault := gradient(remain)):
+                if first_clear is None:
+                    first_clear = float(shift), fault
                 reason = fault
                 continue
-            return float(shift), turn
+            return float(shift), turn, first_clear
     return reason
 
 
@@ -189,7 +192,7 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
                                  gradient if check_grade and last else None)
             if isinstance(result, str):
                 return result
-            shift, turn = turns[i] = result
+            shift, turn, _ = turns[i] = result
             if i:
                 b -= shift
             else:
@@ -207,15 +210,19 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient
         if not commit:
             return None
 
-        if a:
-            cuts.append((row, "headland", substring(g, 0., a)))
-        if b < g.length:
-            cuts.append((row, "headland", substring(g, b, g.length)))
         row["geom"] = part
         if P.fs:
             row["rip"] = cut_rip(row["rip"], a, b, P)
         source = row.pop("before_cut")
-        for i, (shift, turn) in turns.items():
+        for i, (shift, turn, first_clear) in turns.items():
+            # The first clear station splits the approach cut from the extra
+            # distance needed to leave an acceptable gradient.
+            clearance, fault = first_clear or (shift, None)
+            split = g.length - clearance if i else clearance
+            if clearance:
+                cuts.append((row, "headland", substring(g, split, g.length) if i else substring(g, 0., split)))
+            if fault:
+                cuts.append((row, fault, substring(g, b, split) if i else substring(g, split, a)))
             row["l1_end"][i] = shapely.get_coordinates(turn)
             x, y = turn.coords[0]
             record = row["new_turns"][i]

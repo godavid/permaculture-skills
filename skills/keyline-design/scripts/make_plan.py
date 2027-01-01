@@ -1085,8 +1085,9 @@ def make(site_file, out, workers, terrain_source="auto"):
                 project.reasons.append(f"For {plan['id']} we removed another {plan['approach_trim_m']:,.1f} m of "
                                        "rows to keep headland approaches clear. Check the new ends on site.")
             if plan.get("gradient_trim_m"):
-                project.reasons.append(f"For {plan['id']} we left out {plan['gradient_trim_m']:,.1f} m of row "
-                                       "pieces where the approaches we tried left too steep a row.")
+                project.reasons.append(f"For {plan['id']} we cut {plan['gradient_trim_m']:,.1f} m from row ends "
+                                       "or dropped pieces because the remaining row was too steep. "
+                                       "Check the new ends on site.")
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:
