@@ -16,6 +16,12 @@ positive; then the piece of a cut row (`K2-k-1` before `K2-k-1.2`). A number bel
 of one plan: after a redraw, or in another plan, the same number can be another row. The
 `fingerprint` says which drawing the numbers belong to.
 
+The files of a plan. `file_sha256` of the plan in `result/plan.json` lists the files that the run
+measured, with their checksums: `pattern.gpkg`, and `passes.gpkg` and `no-rip.gpkg` when the plan
+has them. A listed file that is missing, changed or without its layer is an error, never an empty
+layer: a lost `no-rip.gpkg` must not read as "no restriction". A file that is not listed is not part
+of the plan.
+
 Exit codes: 0 done; 1 the folder cannot be read (no `result/plan.json`, an unknown plan, unreadable
 files) or the output cannot be written; 2 there is no plan to use (a sketch-only
 folder, no recommended plan and none named, or a failed plan without `--draft`).
@@ -107,7 +113,8 @@ class Plan:
     """One plan of a finished run. Make it with `load`.
 
     `config`, `boundary`, `passes` and `do_not_rip` are read at their first use: a file that cannot
-    be read raises PlanError with code 1 there, not in `load`."""
+    be read, or a listed file that differs from the run, raises PlanError with code 1 there, not in
+    `load`."""
 
     def __init__(self, folder, summary, info):
         self.folder, self.summary, self.info = folder, summary, info
@@ -117,7 +124,8 @@ class Plan:
         self.label = f"{'DRAFT ' if self.draft else ''}{summary['name']} – {info['title']}"
         self.crs, self.use = summary["crs"], summary["answers"]["use"]
         self.tree_spacing_m = info["tree_spacing_m"]
-        rows = common.read_gpkg(self._source / "pattern.gpkg", "rows")
+        self._files = info["file_sha256"]
+        rows = common.read_gpkg(self._checked("pattern.gpkg"), "rows")
         order = sorted(range(len(rows)), key=lambda i: (common.natural_key(rows.block_id.iloc[i]),
                                                         int(rows.k.iloc[i]), common.natural_key(rows.id.iloc[i])))
         rows = rows.iloc[order].reset_index(drop=True)
@@ -128,12 +136,25 @@ class Plan:
     def _source(self):
         return self.folder / "plans" / self.id
 
-    def _layer(self, file, name):
+    def _checked(self, file):
+        """The path of a listed file of the plan, with the content that the run measured."""
         path = self._source / file
         try:
-            if name not in common.gpkg_layers(path):
-                return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
-            return common.read_gpkg(path, name)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as error:
+            raise PlanError(f"{path} cannot be read: {error}", 1) from None
+        if digest != self._files[file]:
+            raise PlanError(f"{path} cannot be read as the run left it: its checksum differs from the one in "
+                            "result/plan.json. Copy the run folder again, or run the design again.", 1)
+        return path
+
+    def _layer(self, file, name):
+        """A layer of a file that a plan may or may not have: empty only when the file is not listed."""
+        if file not in self._files:
+            return gpd.GeoDataFrame({"id": []}, geometry=[], crs=self.rows.crs)
+        path = self._checked(file)
+        try:
+            return common.read_gpkg(path, name)    # a missing layer raises too
         except UNREADABLE as error:
             raise PlanError(f"{path} cannot be read: {error}", 1) from None
 

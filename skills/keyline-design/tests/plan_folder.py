@@ -9,6 +9,7 @@ Only synthetic geometry: the lines are in the local coordinates of the conftest 
 (x in [-240, 240], y in [0, 500]) and are written projected, like the conftest helpers do.
 """
 import copy
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -26,6 +27,17 @@ def _per_bundle(value, names, default):
     if isinstance(value, dict):
         return {name: value.get(name, default) for name in names}
     return {name: value for name in names}
+
+
+def record_files(folder, family="long"):
+    """Write `file_sha256` of one plan into result/plan.json: the plan's files and their checksums, as
+    make_plan records them. A test that rewrites such a file calls this again."""
+    file = Path(folder) / "result" / "plan.json"
+    summary = json.loads(file.read_text(encoding="utf-8"))
+    sources = (Path(folder) / "plans" / family / name for name in ("pattern.gpkg", "passes.gpkg", "no-rip.gpkg"))
+    next(x for x in summary["plans"] if x["id"] == family)["file_sha256"] = {
+        f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sources if f.exists()}
+    file.write_text(json.dumps(summary, indent=1), encoding="utf-8")
 
 
 def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_spacing_m=5.0, k=None,
@@ -114,4 +126,5 @@ def finished_plan(p, rows, *, family="long", ok=True, use="silvopasture", tree_s
     if summary["recommended"] not in passed:
         summary["recommended"] = passed[0] if passed else None
     file.write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    record_files(folder, family)
     return folder

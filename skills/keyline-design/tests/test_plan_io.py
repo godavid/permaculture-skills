@@ -8,7 +8,7 @@ from shapely import LineString
 
 import common as k
 import plan_io
-from plan_folder import finished_plan
+from plan_folder import finished_plan, record_files
 
 
 def line(y, x0=0.0, x1=120.0):
@@ -121,6 +121,72 @@ def test_unreadable_layers_give_code_1(project):
         with pytest.raises(plan_io.PlanError) as error:
             getattr(plan, layer)
         assert error.value.code == 1 and "cannot be read" in str(error.value)
+
+
+LISTED = [("passes.gpkg", "passes"), ("no-rip.gpkg", "do_not_rip")]
+
+
+def with_layers(project):
+    return finished_plan(project("a"), [line(100), line(125)], passes=[line(112)], do_not_rip=[line(100, 40, 60)])
+
+
+def code_1(read, name):
+    with pytest.raises(plan_io.PlanError) as error:
+        read()
+    assert error.value.code == 1 and name in str(error.value)
+
+
+@pytest.mark.parametrize("name, layer", LISTED)
+def test_a_listed_file_that_is_missing_is_code_1(project, name, layer):
+    folder = with_layers(project)
+    (folder / "plans/long" / name).unlink()
+    code_1(lambda: getattr(plan_io.load(folder), layer), name)
+
+
+@pytest.mark.parametrize("name, layer", LISTED)
+def test_a_listed_file_without_its_layer_is_code_1(project, name, layer):
+    folder = with_layers(project)
+    file = folder / "plans/long" / name
+    file.unlink()
+    k.write_gpkg(file, "something_else", [{"id": "1"}], [k.level_geom(line(100))], k.read_gpkg(
+        folder / "plans/long/pattern.gpkg", "rows").crs)
+    record_files(folder)    # the checksum fits: only the layer is wrong
+    code_1(lambda: getattr(plan_io.load(folder), layer), name)
+
+
+@pytest.mark.parametrize("name, layer", LISTED)
+def test_a_listed_file_that_changed_after_the_run_is_code_1(project, name, layer):
+    p = project("a")
+    other = finished_plan(p, [line(100)], family="water", passes=[line(150)], do_not_rip=[line(100, 70, 80)])
+    folder = finished_plan(p, [line(100)], passes=[line(112)], do_not_rip=[line(100, 40, 60)])
+    (folder / "plans/long" / name).write_bytes((other / "plans/water" / name).read_bytes())    # readable, but not ours
+    code_1(lambda: getattr(plan_io.load(folder, "long"), layer), name)
+
+
+def test_changed_rows_are_code_1_at_load(project):
+    folder = with_layers(project)
+    k.write_gpkg(folder / "plans/long/pattern.gpkg", "added_later", [{"id": "1"}], [k.level_geom(line(100))],
+                 plan_io.load(folder).rows.crs)
+    code_1(lambda: plan_io.load(folder), "pattern.gpkg")
+
+
+def test_a_plan_without_the_list_of_its_files_is_code_1(project):
+    folder = with_layers(project)
+    plans = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))["plans"]
+    del plans[0]["file_sha256"]    # without the list nobody knows whether the plan has restrictions
+    edit_summary(folder, plans=plans)
+    code_1(lambda: plan_io.load(folder), "file_sha256")
+
+
+def test_a_file_that_is_not_listed_is_no_part_of_the_plan(project):
+    p = project("a")
+    folder = finished_plan(p, [line(100)])
+    assert set(plan_io.load(folder).info["file_sha256"]) == {"pattern.gpkg"}
+    other = finished_plan(p, [line(100)], family="water", passes=[line(150)], do_not_rip=[line(100, 70, 80)])
+    for name, _ in LISTED:
+        (folder / "plans/long" / name).write_bytes((other / "plans/water" / name).read_bytes())
+    plan = plan_io.load(folder, "long")
+    assert len(plan.passes) == 0 and len(plan.do_not_rip) == 0
 
 
 def test_the_same_family_replaces_the_plan(project):
