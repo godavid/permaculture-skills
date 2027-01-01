@@ -600,6 +600,8 @@ def draw(project, a, family, rule, style):
     trimmed = (s.get("local") or {}).get("trimming", [])
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 approach_trim_m=sum(t["length_m"] for t in trimmed if t.get("reason") == "headland"),
+                gradient_trim_m=sum(t["length_m"] for t in trimmed
+                                    if t.get("reason") in ("gradient_p90", "gradient_max")),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
                 spacing_m=spacing, skew_pct=s["adjustment"]["guidelines.skew_pct"],
                 tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
@@ -1071,6 +1073,9 @@ def make(site_file, out, workers, terrain_source="auto"):
             if plan.get("approach_trim_m"):
                 project.reasons.append(f"For {plan['id']} we removed another {plan['approach_trim_m']:,.1f} m of "
                                        "rows to keep headland approaches clear. Check the new ends on site.")
+            if plan.get("gradient_trim_m"):
+                project.reasons.append(f"For {plan['id']} we left out {plan['gradient_trim_m']:,.1f} m of row "
+                                       "pieces where the approaches we tried left too steep a row.")
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:

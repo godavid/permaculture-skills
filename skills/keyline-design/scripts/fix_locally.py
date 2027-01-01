@@ -129,10 +129,11 @@ def trim_end_bend(g, P):
     return a, b, kept
 
 
-def _place_turn(g, i, approach, a, b, free, half, P, blocked):
+def _place_turn(g, i, approach, a, b, free, half, P, blocked, gradient=None):
     """Measure inwards from one end. Beyond the row, follow the old approach."""
     path = shapely.LineString([*(g if i else g.reverse()).coords, *approach[1:]])
     room = max(0., b - a - P.min_row)
+    reason = "headland"
     for shift in np.linspace(0., room, math.ceil(2 * room / P.step) + 1):
         station = g.length - shift
         turn = substring(path, station, station + P.turn_area)
@@ -147,11 +148,14 @@ def _place_turn(g, i, approach, a, b, free, half, P, blocked):
         # its own cut. Check the entire path again once both stations are known.
         entry = substring(path, max(0., station - 2 * max(m.STEPS)), station + P.turn_area)
         if _can_follow(turn, P) and _can_follow(entry, P):
+            if gradient is not None and (fault := gradient(remain)):
+                reason = fault
+                continue
             return float(shift), turn
-    return None
+    return reason
 
 
-def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
+def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks, gradient=None):
     """Reserve full approaches. A dropped piece must not block a surviving one."""
     tree = shapely.STRtree([s["geom"] for s in rows])
     blocked, reserve = checks
@@ -174,10 +178,14 @@ def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
         turns = {}
         for i, record in row["new_turns"].items():
             other = turns[1-i][1] if 1-i in turns else None
+            # Moving either end changes the gradient windows. Measure only once
+            # both ends are known, and never apply the rip limit to a tree row.
+            last = len(turns) + 1 == len(row["new_turns"])
             result = _place_turn(g, i, record["approach"], a, b, free, half, P,
-                                 lambda turn: blocked(j, turn, ignored, other))
-            if result is None:
-                return "headland"
+                                 lambda turn: blocked(j, turn, ignored, other),
+                                 gradient if gradient and last and not P.fs else None)
+            if isinstance(result, str):
+                return result
             shift, turn = turns[i] = result
             if i:
                 b -= shift

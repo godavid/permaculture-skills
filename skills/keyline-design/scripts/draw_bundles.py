@@ -1164,6 +1164,17 @@ def identify(rows):
             record["row_id"] = s["id"]
 
 
+def approach_gradient(line, surface, cfg):
+    """Use the step 07 gradient limits on both the proposed line and the line as saved."""
+    for part in (line, k._round_geom(line)):
+        faults = k.row_metrics(surface, part, {}, cfg)["reasons"].split(";")
+        if "max" in faults:
+            return "gradient_max"
+        if "p90" in faults:
+            return "gradient_p90"
+    return None
+
+
 def to_measure(cfg, f, environment, rows, P, target):
     """Every row measured with the step 07 function (`row_metrics`), the facing spacing within the
     bundle to rows k − 1 and k + 1 separately (`bundle_spacings`), and the measuring points closer
@@ -2032,7 +2043,8 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
         rows, keyline_variants_geom = fix_locally.repair(rows, workable, P, _cut_ends, cut_curve, local)
         if local.get("new_turn_area") and P.turn_area > 0 and local["new_ends"]:
             rows, reserved = fix_locally.fit_approaches(
-                rows, workable, P, local, headland_half_width, cut_curve, headland_checks(rows, turn_areas, P))
+                rows, workable, P, local, headland_half_width, cut_curve, headland_checks(rows, turn_areas, P),
+                lambda part: approach_gradient(part, f, cfg))
             cut_out += reserved
         if not rows:
             k.exit_with(k.CODE_CONDITION_FAILED, "No tree row is left after the local repair.")

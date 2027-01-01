@@ -330,6 +330,48 @@ def test_fit_approaches_reports_a_tight_interior_bend_separately():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("slope, separate", [(16., False), (50., False), (50., True)])
+def test_gradient_of_a_new_row_end(project, reverse, slope, separate):
+    cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.,
+                               "metrics.sampling_step_m": 2., "metrics.window_m": 30.}).cfg
+    surface = SimpleNamespace(z_xy=lambda x, y: .03 * x.clip(max=slope))
+    p = SimpleNamespace(turn_area=24., row_spacing=24., turn_area_half=12., fs=separate,
+                        r_machine=12., min_row=40., step=2., tight=23.5)
+    g = LineString([(0., 0.), (50., 0.)])
+    if reverse:
+        g = g.reverse()
+    end = int(reverse)
+    turn = [(0., 0.), (-24., 0.)]
+    row = dict(id="A", geom=g, before_cut=g, rip=[(0., 50.)], l1_end=[None, None],
+               new_turns={end: dict(approach=turn)})
+    log = {"trimming": []}
+    retained, cuts = fix_locally.fit_approaches(
+        [row], box(-100, -100, 100, 100), p, log, draw_bundles.headland_half_width,
+        draw_bundles.cut_curve, draw_bundles.headland_checks([row], [], p),
+        lambda part: draw_bundles.approach_gradient(part, surface, cfg))
+    if separate:
+        assert retained == [row] and not cuts and row["rip"] == [(0., 50.)]
+    elif slope == 50.:
+        assert not retained and not log["new_ends"]
+        assert log["trimming"] == [dict(original_id="A", reason="gradient_max", length_m=50.)]
+    else:
+        assert draw_bundles.approach_gradient(g, surface, cfg) == "gradient_p90"
+        kept, = retained
+        assert 40. <= kept["geom"].length < 50.
+        assert not draw_bundles.approach_gradient(kept["geom"], surface, cfg)
+        assert kept["geom"].length + log["new_ends"][0]["inward_m"] == pytest.approx(50.)
+        assert LineString(log["new_ends"][0]["approach"]).length == pytest.approx(24.)
+
+
+def test_approach_gradient_checks_the_export_grid(project):
+    cfg = project("a", config={"metrics.p90_max_pct": 1., "metrics.max_max_pct": 2.}).cfg
+    surface = SimpleNamespace(z_xy=lambda x, y: .0100005 * x - .2 * y)
+    line = LineString([(0., 0.), (50., .0004)])
+    assert k.row_metrics(surface, line, {}, cfg)["p90_pct"] < 1.
+    assert draw_bundles.approach_gradient(line, surface, cfg) == "gradient_p90"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 def test_fit_approaches_tries_farther_in_when_the_first_clear_turn_bends_too_tightly(reverse):
     p = SimpleNamespace(turn_area=24., r_machine=12., row_spacing=24., min_row=40., step=2.)
     line = LineString([(0, 0), (100, 0)])
