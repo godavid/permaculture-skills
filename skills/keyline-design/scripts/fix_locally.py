@@ -96,6 +96,153 @@ def push_aside(g, workable, P):
     return g
 
 
+def _can_follow(part, P):
+    """Check continuous curvature before and after rounding to the output grid."""
+    return all(line.is_valid and not line.is_closed and line.is_simple
+               and not m.tight_curves(line, P.r_machine, continuous=True)
+               for line in (part, k._round_geom(part)))
+
+
+def trim_end_bend(g, P):
+    """Remove one irreparable end bend only if a row and its full approach fit."""
+    if P.turn_area <= 0 or g.length < P.min_row + P.turn_area:
+        return None
+    faults = m.tight_curves(g, P.r_machine, continuous=True)
+    if len(faults) != 1:
+        return None
+    u, v = faults[0]
+    if u < P.min_row and g.length - v >= P.min_row + P.turn_area:
+        a, b = v + P.turn_area, g.length
+        turn = substring(g, a, v)
+        with_turn = substring(g, v, b)
+    elif g.length - v < P.min_row and u >= P.min_row + P.turn_area:
+        a, b = 0., u - P.turn_area
+        turn = substring(g, b, u)
+        with_turn = substring(g, a, u)
+    else:
+        return None
+    kept = substring(g, a, b)
+    if kept.length < P.min_row or turn.length < P.turn_area - 1e-9:
+        return None
+    if not all(_can_follow(part, P) for part in (kept, turn, with_turn)):
+        return None
+    return a, b, kept
+
+
+def _place_turn(g, i, approach, a, b, free, half, P, blocked):
+    """Measure inwards from one end. Beyond the row, follow the old approach."""
+    path = shapely.LineString([*(g if i else g.reverse()).coords, *approach[1:]])
+    room = max(0., b - a - P.min_row)
+    for shift in np.linspace(0., room, math.ceil(2 * room / P.step) + 1):
+        station = g.length - shift
+        turn = substring(path, station, station + P.turn_area)
+        footprint = turn.buffer(half, cap_style="flat")
+        if not free.covers(footprint) or blocked(turn):
+            continue
+        remain = substring(g, a, b - shift) if i else substring(g, a + shift, b)
+        own = remain.buffer(P.row_spacing / 2, cap_style="flat")
+        if footprint.intersection(own).area > 1e-7:
+            continue
+        # Include every measuring triple across this join. The far end may still need
+        # its own cut. Check the entire path again once both stations are known.
+        entry = substring(path, max(0., station - 2 * max(m.STEPS)), station + P.turn_area)
+        if _can_follow(turn, P) and _can_follow(entry, P):
+            return float(shift), turn
+    return None
+
+
+def fit_approaches(rows, workable, P, log, half_width, cut_rip, checks):
+    """Reserve full approaches. A dropped piece must not block a surviving one."""
+    tree = shapely.STRtree([s["geom"] for s in rows])
+    blocked, reserve = checks
+    cuts = []
+    log["new_ends"] = []
+    pending = {j for j, row in enumerate(rows) if row.get("new_turns")}
+    removed = set()
+
+    def try_piece(j, ignored, commit):
+        """None on success, otherwise the reason. Probes and failed trials change nothing."""
+        row = rows[j]
+        g = row["geom"]
+        near = tree.query(g, predicate="dwithin", distance=P.turn_area + P.row_spacing)
+        strips = [rows[i]["geom"].buffer(P.row_spacing / 2, cap_style="flat")
+                  for i in near if i != j and i not in ignored]
+        free = workable.difference(shapely.union_all(strips)) if strips else workable
+        shapely.prepare(free)
+        half = half_width(P, row.get("infill_row"))
+        a, b = 0., g.length
+        turns = {}
+        for i, record in row["new_turns"].items():
+            other = turns[1-i][1] if 1-i in turns else None
+            result = _place_turn(g, i, record["approach"], a, b, free, half, P,
+                                 lambda turn: blocked(j, turn, ignored, other))
+            if result is None:
+                return "headland"
+            shift, turn = turns[i] = result
+            if i:
+                b -= shift
+            else:
+                a += shift
+        part = substring(g, a, b)
+        if part.length < P.min_row:
+            return "headland"
+        coords = list(part.coords)
+        if 0 in turns:
+            coords = turns[0][1].coords[:0:-1] + coords
+        if 1 in turns:
+            coords += turns[1][1].coords[1:]
+        if not _can_follow(shapely.LineString(coords), P) or not _can_follow(part, P):
+            return "tight_curve"
+        if not commit:
+            return None
+
+        if a:
+            cuts.append((row, "headland", substring(g, 0., a)))
+        if b < g.length:
+            cuts.append((row, "headland", substring(g, b, g.length)))
+        row["geom"] = part
+        if P.fs:
+            row["rip"] = cut_rip(row["rip"], a, b, P)
+        source = row.pop("before_cut")
+        for i, (shift, turn) in turns.items():
+            row["l1_end"][i] = shapely.get_coordinates(turn)
+            x, y = turn.coords[0]
+            record = row["new_turns"][i]
+            record.update(x=x, y=y, approach=list(turn.coords), inward_m=shift,
+                          s_m=source.project(shapely.Point(x, y)))
+            reserve(turn.buffer(half, cap_style="flat"), turn)
+            log["new_ends"].append(record)
+        return None
+
+    def drop(j, reason):
+        pending.remove(j)
+        removed.add(j)
+        cuts.append((rows[j], reason, rows[j]["geom"]))
+
+    while pending:
+        # Release pieces that cannot fit even without their undecided neighbours.
+        # A committed piece only shrinks, so the original spatial index remains a superset.
+        if len(pending) > 1:
+            ignore = removed | pending
+            for j in sorted(pending):
+                reason = try_piece(j, ignore, commit=False)
+                if reason:
+                    drop(j, reason)
+        if not pending:
+            break
+        count = len(pending)
+        for j in sorted(pending):
+            reason = try_piece(j, removed, commit=True)
+            if not reason:
+                pending.remove(j)
+        if len(pending) == count:
+            # Only mutually blocking pieces remain. Prefer the earlier row in design order.
+            drop(max(pending), reason)
+    log["trimming"].extend({"original_id": s["id"], "length_m": g.length, "reason": reason}
+                            for s, reason, g in cuts)
+    return [row for i, row in enumerate(rows) if i not in removed], cuts
+
+
 def repair(rows, workable, P, ends, rip_cut_fn, log):
     """Map the stations of the pieces of varying length back to the original line."""
     rim = workable.boundary
@@ -138,6 +285,20 @@ def repair(rows, workable, P, ends, rip_cut_fn, log):
             if smooth_mask is not old and (smooth_mask.length < P.min_row or not workable.covers(smooth_mask)
                                      or smooth_mask.distance(rim) < P.machine_width/2):
                 smooth_mask = old
+            if (log.get("trim_end_bends") and smooth_mask is old
+                    and turn_area and log.get("continuous") and end is not None):
+                shortened = trim_end_bend(old, P)
+                if shortened is not None:
+                    # Stations on an edge-clipped piece start at a, not at the original row head.
+                    # Only the cut end moves. Keep the opposite station (and its approach) exact.
+                    left, right, old = shortened
+                    if left:
+                        cut_out.append((row_line, "tight_curve", substring(g, a, a + left)))
+                        a += left
+                    else:
+                        cut_out.append((row_line, "tight_curve", substring(g, a + right, b)))
+                        b = a + right
+                    smooth_mask = old
             s = {**row_line, "geom": smooth_mask}
             # Step 05 re-measures the cut line ends for the new headlands.
             # An earlier conflict that no longer exists must not rule out the new row.
@@ -147,10 +308,14 @@ def repair(rows, workable, P, ends, rip_cut_fn, log):
                 s["l1_end"] = end
             for i, place in enumerate((a, b)):
                 if place not in (0., g.length):
-                    log["new_ends"].append({"original_id": row_line["id"], "s_m": place,
-                                             "x": g.interpolate(place).x, "y": g.interpolate(place).y})
+                    point = g.interpolate(place)
+                    record = {"original_id": row_line["id"], "s_m": place, "x": point.x, "y": point.y}
+                    log["new_ends"].append(record)
+                    s.setdefault("new_turns", {})[i] = record
                     if turn_area:
                         end[i] = shapely.get_coordinates(substring(g, place, place+(1 if i else -1)*turn_area))
+                        record.update(approach=end[i].tolist(), infill_row=bool(s.get("infill_row")))
+                        s["before_cut"] = g
                 if not covered and end is not None and end[i] is not None and len(end[i]) >= 2:
                     # The postprocessor can retry a turn even at an unchanged end.
                     # Protect the same length of path it would use for the headland.

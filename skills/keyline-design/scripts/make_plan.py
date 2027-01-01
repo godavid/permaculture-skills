@@ -536,10 +536,13 @@ def draw(project, a, family, rule, style):
     # Step 04 must still match the base project at precheck. The option then redraws its guides.
     skew = settings.pop("guidelines__skew_pct", None)
     name = family + (f"-{style}" if style else "") + ("-graded" if skew is not None else "")
-    if family == "water" and "block__max_offset_shift_m" in rule:
-        name += "-narrow"
+    retry = family == "water" and "block__max_offset_shift_m" in rule
+    if retry:
+        name += "-single" if rule["block__max_offset_shift_m"] == spacing else "-narrow"
     config = project.write(f"config/{name}.toml", **settings)
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
+    if retry:
+        command.append("--trim-end-bends")
     if skew is not None:
         command += ["--skew", skew]
     if spacing != a["spacing"]:    # the guidelines were checked with the project's own spacing
@@ -560,7 +563,9 @@ def draw(project, a, family, rule, style):
     checks = {f: s["file_sha256"][f] for f in names}
     for f in ["guidelines.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
         checks[f] = hashlib.sha256((project.folder / "plans" / name / f).read_bytes()).hexdigest()
+    trimmed = (s.get("local") or {}).get("trimming", [])
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
+                approach_trim_m=sum(t["length_m"] for t in trimmed if t.get("reason") == "headland"),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
                 spacing_m=spacing, skew_pct=s["adjustment"]["guidelines.skew_pct"],
                 tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
@@ -610,6 +615,10 @@ def problems(s, folder=None):
         found.append(f"{len(s['short_rows'])} rows are too short")
     if not s["geometry_ok"]:
         steps = []
+        for end in (s.get("local") or {}).get("new_ends", []):
+            if end.get("turn_area_ok") is False:
+                steps.append(f"Row {end['row_id']} has no complete headland at a new end")
+                break
         if s.get("bundle_code"):
             steps.append(failed_step(folder, "report/05-bundles.json", "id"))
         if s.get("metrics_code"):
@@ -741,7 +750,7 @@ def draw_all(project, a, workers):
             + (" The trial produced no drawing." if not trial.get("rows") else "")
             + (" " + trial["skip_reason"] if "skip_reason" in trial else ""))
         # A graded drawing can meet the water limit but miss a turn or a headland.
-        # Only spend another drawing when no standard layout can be recommended.
+        # Only try narrower groups when no standard layout can be recommended.
         if (not trial["ok"] and trial.get("rows") and trial["risk_share"] <= TOO_RISKY
                 and not any(r["ok"] and r["risk_share"] <= TOO_RISKY for r in results)
                 and "block.max_offset_shift_m" not in project.fixed
@@ -751,18 +760,24 @@ def draw_all(project, a, workers):
             style = water["style"]
             if not style.endswith("fitted"):
                 style = f"{style}-fitted" if style else "fitted"
-            limit = 2 * a["spacing"]
-            narrow = draw(project, a, "water", dict(rule, block__max_offset_shift_m=limit), style)
-            if not narrow.get("rows"):
-                narrow["skip_reason"] = "The narrower groups produced no drawing."
-            elif not narrow["ok"] or not math.isfinite(narrow["risk_share"]) or narrow["risk_share"] > TOO_RISKY:
-                narrow["skip_reason"] = "The narrower groups did not pass both the row checks and the water limit."
-            results.append(narrow)
             project.reasons.append(
                 f"{trial['id']} met the water limit but failed a row check. No layout passed both checks. "
-                f"For {narrow['id']} we limited offsets to two row spacings ({limit:g} m) on each side "
-                "and tried local repairs with the same grade and machine limits."
-                + (" " + narrow["skip_reason"] if "skip_reason" in narrow else ""))
+                "We tried narrower groups and local repairs, including trimming a tight end bend if the "
+                "full headland still fits. The grade and machine limits stayed the same.")
+            passed = None
+            for limit in (2 * a["spacing"], a["spacing"]):
+                narrow = draw(project, a, "water", dict(rule, block__max_offset_shift_m=limit), style)
+                if not narrow.get("rows"):
+                    narrow["skip_reason"] = "The narrower groups produced no drawing."
+                elif not narrow["ok"] or not math.isfinite(narrow["risk_share"]) or narrow["risk_share"] > TOO_RISKY:
+                    narrow["skip_reason"] = "The narrower groups did not pass both the row checks and the water limit."
+                elif passed and narrow["risk_share"] > passed["risk_share"]:
+                    narrow["skip_reason"] = f"The risky share would increase compared with {passed['id']}."
+                else:
+                    passed = narrow
+                results.append(narrow)
+                project.reasons.append(f"For {narrow['id']} we limited offsets to {limit:g} m on each side."
+                                       + (" " + narrow["skip_reason"] if "skip_reason" in narrow else ""))
     return results
 
 
@@ -1017,6 +1032,9 @@ def make(site_file, out, workers, terrain_source="auto"):
         choice, text = recommend(plans)
         for plan in plans:
             plan["risk_text"] = risk_text(plan["risk_share"])
+            if plan.get("approach_trim_m"):
+                project.reasons.append(f"For {plan['id']} we removed another {plan['approach_trim_m']:,.1f} m of "
+                                       "rows to keep headland approaches clear. Check the new ends on site.")
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
             if "stakes_error" in plan:

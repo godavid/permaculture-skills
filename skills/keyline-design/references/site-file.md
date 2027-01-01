@@ -164,9 +164,22 @@ including zero, takes precedence. A grade above the site's limits is never tried
 
 If no usual drawing qualifies and the graded trial meets the water limit but fails the row checks,
 the planner may try the same grade with narrower groups and local repairs. It limits parallel
-offsets to two row spacings on either side of a guide. This extra trial needs a positive headland,
-headland rechecking and a larger, unfixed offset limit. It must pass both checks. Its identifier
-ends in `-narrow`, so the earlier drawings and their measurements stay available.
+offsets to two row spacings on either side of a guide (`-narrow`), then one (`-single`). These trials
+need a positive headland, headland rechecking and a larger, unfixed offset limit. Each trial must
+pass both checks. The second cannot replace a passing first trial with a higher risky share.
+
+Only on these retries, if local fitting cannot smooth a single end bend, the planner can shorten the row and reserve
+the full approach to a new headland. It does so only if the outer fragment is too short for a
+row and enough length remains. It rechecks the curve on the row, the approach and both together.
+On all locally fitted plans the planner can move a new row end farther in along the row to
+leave the full approach clear. It releases the space of rejected pieces and retries neighbours.
+If the remaining pieces block one another, the last in design order drops out first. This is a
+local choice, not a search for the greatest possible row length. `approach_trim_m` gives the
+extra length removed for approaches. After export, each new approach must still
+fit the saved headlands over its full length and width, including after subtracting nearby
+row strips. The check uses the narrower headland width for infill rows. Look for `inward_m`
+and `turn_area_ok` under `local.new_ends` in the trial's `summary.json`. This checks space
+on the drawing. Check the actual turning manoeuvre with the implement on site.
 
 Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
 means the drawing appears on the map. Only `recommended` identifies the planner's first choice.

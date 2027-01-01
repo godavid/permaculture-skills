@@ -206,6 +206,7 @@ bash <skill>/scripts/run.sh draw_variant --config keyline.toml --target trials/a
 | `--straightness` | Halve guideline waves of this length (m) and smooth away shorter ones; `0` off, above 10 000 straight rows |
 | `--local` | Trim the machine edge and smooth tight curves in place |
 | `--rim-offset-shift`, `--new-turn-area` | With `--local`; the second also needs `no_headland_beside_foreign_row` |
+| `--trim-end-bends` | With `--new-turn-area` and continuous curve checks. Cut one end bend only where the short piece cannot form a row and the remaining row and full approach fit. |
 | `--pass-spacing` | Plough passes between rows of a bundle; below row spacing; needed by the pass options below |
 | `--pass-curve-cut`, `--pass-smoothing`, `--pass-end-stub` | Cut tight pass curves, smooth them, or trim an end kink (m) |
 | `--denser upper\|lower`, `--denser-pass-spacing` | Closer passes where the upslope path is shorter or longer |
