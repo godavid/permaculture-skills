@@ -25,8 +25,10 @@ import sys
 
 import pyogrio
 import rasterio
+import shapely
 
 import simulate
+from metrics import new_strips
 
 # Conductivity in cm/h, suction head in cm, effective porosity (Rawls et al. 1983, Table 2).
 SOILS = {
@@ -78,11 +80,39 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
             "limits": {"min_mm": 0.0001, "min_cv": 0.000001, "worsening_pct": 1, "earth_m3": 0}}, titles
 
 
+def _ranking(plans, titles, runs, control_ok):
+    if not control_ok:
+        return ["Check the runs with both effects off before ranking the plans."]
+    if len(plans) < 2:
+        return ["Only one plan was drawn. Compare its gains with untreated land above."]
+
+    leaders = {}
+    for label, case in runs.items():
+        totals = {p["id"]: p["cases"][case]["infiltration_m3"] for p in plans}
+        best = max(totals.values())
+        # Compare raw totals before rounding. The sensitivity table shows 0.001 m³ steps.
+        leaders[label] = [name for name, total in totals.items() if total + 0.001 > best]
+    first = next(iter(leaders.values()))
+    if len(first) == 1 and all(group == first for group in leaders.values()):
+        name = titles.get(first[0], first[0])
+        return [f"{name} leads in both main runs and both runs with the slot alone."]
+
+    tied = any(len(group) > 1 for group in leaders.values())
+    lines = ["No plan leads outright in all four runs. Differences below 0.001 m³ count as ties."
+             if tied else "The lead changes.", ""]
+    for label, group in leaders.items():
+        names = ", ".join(titles.get(name, name) for name in group)
+        lines.append(f"- {label} — " + (f"tie ({names})" if len(group) > 1 else names))
+    return lines
+
+
 def table(outcome, titles, soil, rain_mm, minutes):
     area = outcome["area_m2"]
     base = next(p for p in outcome["plans"] if p["id"] == "untreated")
+    loads = {(p, rain) for source, p, rain in new_strips(outcome.get("log", [])) if source == base["id"]}
     lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
              "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
+    ranking_cases, control_ok = {}, True
     for state in EMPTY_PORES:
         case = f"{state}.storm"
         lines += [f"## {state.capitalize()} soil at the start", "",
@@ -102,7 +132,10 @@ def table(outcome, titles, soil, rain_mm, minutes):
                          f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
         lines.append("")
         slot, off = f"{state}-slot.storm", f"{state}-none.storm"
-        if slot in base["cases"]:
+        if all(slot in p["cases"] and off in p["cases"] for p in outcome["plans"]):
+            ranking_cases[f"{state.capitalize()} soil, main run"] = case
+            ranking_cases[f"{state.capitalize()} soil, slot alone"] = slot
+            reversed_gain, failed_control = [], []
             lines += ["### Does the gain depend on faster infiltration?", "",
                       "Extra water soaked in relative to untreated land in each run. With the slot alone, water can "
                       "still collect and move along the slot. With both effects off, the gain should be zero.", "",
@@ -113,10 +146,36 @@ def table(outcome, titles, soil, rain_mm, minutes):
                     continue
                 gains = [p["cases"][key]["infiltration_m3"] - base["cases"][key]["infiltration_m3"]
                          for key in (case, slot, off)]
-                lines.append(f"| {titles.get(p['id'], p['id'])} | " +
-                             " | ".join(f"{g:+.3f} m³" for g in gains) + " |")
+                name = titles.get(p["id"], p["id"])
+                lines.append(f"| {name} | " + " | ".join(f"{g:+.3f} m³" for g in gains) + " |")
+                # Flag changes visible at the precision printed in this table.
+                main_gain, slot_gain, residual = (round(g, 3) for g in gains)
+                if main_gain * slot_gain < 0:
+                    reversed_gain.append(name)
+                if residual:
+                    failed_control.append(name)
             lines += ["", "If the advantage disappears or reverses with the slot alone, check the effect of ripping "
                       "on infiltration in the field before relying on it.", ""]
+            if reversed_gain:
+                lines += [f"The gain changes sign with the slot alone for {', '.join(reversed_gain)}.", ""]
+            if failed_control:
+                control_ok = False
+                lines += [f"The run with both effects off differs from untreated land for {', '.join(failed_control)}. "
+                          "Check this comparison before using it.", ""]
+        notes = []
+        for p in outcome["plans"]:
+            runs = [label for key, label in ((case, "main run"), (slot, "slot alone"), (off, "both effects off"))
+                    if (p["id"], key) in loads]
+            if runs:
+                notes.append(f"- {titles.get(p['id'], p['id'])} ({', '.join(runs)})")
+        if notes:
+            lines += ["### New flow along a ripped strip", "",
+                      "Compared with untreated land, the model found flow in a strip where there was none before. "
+                      "Check where this water goes and inspect the receiving ground on site. "
+                      "The model cannot tell whether it will do harm.", "", *notes, ""]
+    if len(ranking_cases) == 2 * len(EMPTY_PORES):
+        drawn = [p for p in outcome["plans"] if p is not base]
+        lines += ["## Total infiltration among drawn plans", "", *_ranking(drawn, titles, ranking_cases, control_ok), ""]
     return "\n".join(lines + [
         f"Computed on {outcome['cell_m']:g} m cells. **Soaked in** is the average over the whole land. **Driest quarter** is the average of the quarter of the land "
         "that got the least. **Unevenness** is the relative scatter between squares: lower is more even.", "",
@@ -127,6 +186,60 @@ def table(outcome, titles, soil, rain_mm, minutes):
         "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water. "
         "The stretches that the plan marks as \"do not rip\" are left unripped.", "",
         "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
+
+
+def fit_grid(task):
+    """Choose once, before testing any plan. Keep the original grid whenever it fits."""
+    terrain = task["terrain"]
+    n = terrain["merging"]
+    # Bound both the native raster check and the number of candidate grids.
+    if n not in (2, 3, 4) or "offset" in terrain:
+        return ""
+    try:
+        simulate.water_grid(task)
+        return ""
+    except ValueError as original:
+        # A coarser block can extend beyond the surveyed strip. Never use a shift
+        # to hide a hole in the land or its drainage rim on the source grid.
+        try:
+            simulate.water_grid({"terrain": dict(terrain, merging=1)})
+        except ValueError:
+            raise original from None
+        placement_error, too_large = None, False
+        for size in (n, n - 1):
+            for y in range(size):
+                for x in range(size):
+                    if (size, x, y) == (n, 0, 0):
+                        continue
+                    candidate = dict(terrain, merging=size, offset=[x, y])
+                    try:
+                        grid = simulate.water_grid({"terrain": candidate})
+                    except ValueError:
+                        continue
+                    if grid.is_inside.sum() > 2 * MAX_CELLS:
+                        too_large = True
+                        continue
+                    # A complete rim is not enough. A tree near the edge can land
+                    # in a block whose centre is outside the field after a shift.
+                    forbidden = shapely.union_all([simulate.layer_name(v, grid.crs) for v in terrain.get("exclude", [])])
+                    try:
+                        for p in task["plans"]:
+                            for width in sorted({s["width_m"] for s in task["states"].values()}):
+                                simulate.pattern(grid, p, forbidden, None, width)
+                    except ValueError as exc:
+                        placement_error = exc
+                        continue
+                    task["terrain"] = candidate
+                    return (f"The original {n} × {n} grid blocks did not fit the elevation data. All plans use "
+                            f"{size} × {size} blocks with the offset (columns, rows) set to ({x}, {y}). "
+                            "The original elevation cells and their drainage rim passed the coverage check. "
+                            "A different grid can change the result.")
+        if placement_error is not None:
+            raise placement_error from None
+        if too_large:
+            raise ValueError(f"The alternative grids with a complete rim exceed the comparison limit "
+                             f"of {2 * MAX_CELLS:,} cells inside the field.") from None
+        raise
 
 
 def main(argv=None):
@@ -146,12 +259,17 @@ def main(argv=None):
             raise ValueError("Rain must be 1 to 500 mm and the storm 5 to 2880 minutes.")
         if not (a.folder / "result" / "plan.json").is_file():
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
+        if out.exists():
+            raise FileExistsError(f"The target already exists, give a new folder: {out}")
         k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
+        note = fit_grid(k)
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
             simulate.run_it(k, out, maps=a.maps)
         outcome = json.loads((out / "outcome.json").read_text(encoding="utf-8"))
         text = table(outcome, titles, a.soil, a.rain, a.minutes)
+        if note:
+            text += "\n" + note + "\n"
         (out / "rain.md").write_text(text, encoding="utf-8")
     except (OSError, ValueError, RuntimeError, ArithmeticError, KeyError) as error:
         print(f"Error: {error}", file=sys.stderr)

@@ -477,6 +477,150 @@ def test_l3_without_wedge_min_is_an_error(project):
     assert run_it(p, "draw_bundles") == 1
 
 
+@pytest.mark.parametrize("l1", [False, True])
+def test_headland_stops_at_exclusion_between_samples(project, l1):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": l1})
+    P = draw_bundles.parameters(p.cfg)
+    v = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    s, xy = k.resample_again(v, P.step)
+    x, y = (xy[2] + xy[3]) / 2
+    assert s[3] < P.turn_area
+    slit = box(x - .05, y - 2, x + .05, y + 2)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(slit)
+    assert shapely.contains_xy(field, *xy.T).all()
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [v], [draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 2
+    assert all(g.disjoint(slit) for g in rows + turns)
+    assert rows[0].bounds[0] >= x + P.turn_area
+
+
+@pytest.mark.parametrize("mode", ["row", "infill", "new"])
+def test_trimmed_segments_separate_the_two_headlands_at_one_exclusion(project, mode):
+    p = project("b")
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    i = len(xy) // 2
+    x, y = (xy[i] + xy[i+1]) / 2
+    gap = Polygon([(x, y + 2.99), (x - 5, y + 9), (x + 5, y + 9)])
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(gap).buffer(-3)
+    assert shapely.contains_xy(field, *xy.T).all() and not field.covers(line)
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    labels = []
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [draw_bundles.Status(P.tight, foreign=False)], labels)
+    assert len(rows) == 2 and len(turns) == 4
+    stat = {} if mode != "row" else None
+    new = np.ones(len(xy), dtype=bool) if mode == "new" else None
+    ends = [g for reason, g in draw_bundles._trimmed_segments(ctx, line, labels[0][1], stat=stat, new=new)
+            if reason == "headland"]
+    assert len(ends) == 4
+    assert all(field.covers(g) for g in rows + ends)
+    if stat is not None:
+        assert stat["headland"] > 0 and stat["row_line"] > 0
+
+
+def test_between_samples_uses_the_actual_trace():
+    field = box(-1, -2, 11, 3).difference(box(4.9, .9, 5.1, 1.1))
+    for height, split in [(0, False), (1, True), (2, False)]:
+        line = LineString([(0, 0), (5, height), (10, 0)])
+        xy = np.array([line.coords[0], line.coords[-1]])
+        inside = np.ones(2, dtype=bool)
+        runs = list(draw_bundles._free_runs(field, line, np.array([0., line.length]), xy, inside))
+        assert runs == ([(0, 0), (1, 1)] if split else [(0, 1)])
+
+
+def test_between_samples_keeps_both_ends_of_each_gap_in_order():
+    x = np.arange(9, dtype=float)
+    xy = np.column_stack((x, x*0))
+    field = box(-1, -1, 9, 1).difference(shapely.union_all(
+        [box(v + .45, -.5, v + .55, .5) for v in (1, 3, 4, 6)]))
+    free = np.ones(len(x), dtype=bool)
+    assert list(draw_bundles._free_runs(field, LineString(xy), x, xy, free)) == [
+        (0, 1), (2, 3), (4, 4), (5, 6), (7, 8)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("location, extra_turn", [(-.5, False), (.5, True), (1.2, True), (1.85, True)])
+def test_exclusion_between_bundles_needs_a_turn_even_inside_clearance(project, reverse, location, extra_turn):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    # The first two samples already conflict with a foreign row. The third is free.
+    base = draw_bundles.Status(1.6 * P.step)
+    x, y = xy[0]
+    base.add_to([LineString([(x, y-80), (x, y+80)])], [])
+    if reverse:
+        line = shapely.reverse(line)
+    centre = x + location * P.step
+    hole = box(centre - .05, y-2, centre + .05, y+2)
+    field = k.level_geom(box(-220, 10, 220, 490))
+
+    def layout(area):
+        ctx = draw_bundles.Environment(p.surface, area, [], P)
+        rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [base, draw_bundles.Status(P.tight, foreign=False)], [])
+        assert len(rows) == 1
+        return rows[0], turns
+
+    plain, original = layout(field)
+    row, turns = layout(field.difference(hole))
+    assert len(original) == 1 and len(turns) == 1 + int(extra_turn)
+    if extra_turn:
+        assert plain.length - row.length == pytest.approx(P.turn_area, abs=P.step)
+    else:
+        assert (row, turns) == (plain, original)
+
+
+def test_nearer_inaccessible_row_does_not_hide_a_second_turning_space():
+    area = box(-30, -30, 30, 30).difference(box(2, 2, 3, 3))
+    approach = shapely.Point(0, 0)
+    foreign = draw_bundles.Status(6.)
+    foreign.add_to([LineString([(4, 4), (4, 20)])], [])
+    assert foreign.end_obstacle(approach, area) is None
+    foreign.add_to([LineString([(6, 0), (7, 0)])], [])   # clearance itself is not a conflict
+    assert foreign.end_obstacle(approach, area) is None
+    foreign.add_to([LineString([(5, -3), (5, -20)])], [])
+    assert foreign.end_obstacle(approach, area) == "foreign"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_foreign_row_across_a_ditch_cannot_supply_turning_space(project, reverse):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    x, y = k.level_geom(LineString([(0, 250), (1, 250)])).coords[0]
+    ditch = box(x, y-40, x+1., y+40)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(ditch)
+    foreign = draw_bundles.Status(6.)
+    foreign.add_to([LineString([(x+5.5, y-25), (x+5.5, y+25)])], [])
+    # On the left bank the nearest free station is 1.5 m before the ditch.
+    line = LineString([(x-161.5, y), (x+.5, y)])
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [shapely.reverse(line) if reverse else line],
+                                                [foreign, draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 2
+    assert rows[0].distance(ditch) >= P.turn_area
+
+
+@pytest.mark.parametrize("occupied_station", [False, True])
+def test_clearance_can_end_before_a_narrow_exclusion_in_the_same_step(project, occupied_station):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    x, y = xy[2]
+    # The free row starts at x. Heading back towards x-2, the first clearance
+    # ends before x-1.2. Only the optional second one reaches the next station.
+    occupied = draw_bundles.Status(6.)
+    occupied.add_to([LineString([(x-.5, y+5.997), (x-.5, y+50)])], [])
+    if occupied_station:
+        occupied.add_to([LineString([(x-2, y-5.997), (x-2, y-50)])], [])
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(box(x-1.4, y-1, x-1.2, y+1))
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [occupied, draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 1
+
+
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])
 def test_l1_headland_only_at_boundary(project, l1, expected_beside_foreign):
     """L1 (unit test on the flat `b` surface): a foreign row at right angles splits the contour row

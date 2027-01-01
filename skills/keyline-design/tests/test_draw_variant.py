@@ -127,6 +127,24 @@ def test_local_smoothing_keeps_distant_points_and_ends():
     assert fix_locally.smooth(v, 12.) is v
 
 
+def test_local_smoothing_flattens_one_short_apex_without_moving_the_approach():
+    radius = 12.
+    bend = LineString([(x, -x**2 / (2 * radius * .9)) for x in range(-40, 41, 2)])
+    assert draw_passes.tight_curves(bend, radius, continuous=True)
+    fitted = fix_locally.smooth(bend, radius, continuous=True)
+    for line in (fitted, k._round_geom(fitted)):
+        assert line.is_simple and not draw_passes.tight_curves(line, radius, continuous=True)
+        assert line.hausdorff_distance(bend) <= .5
+    assert fitted.coords[:15] == bend.coords[:15] and fitted.coords[-15:] == bend.coords[-15:]
+    assert fix_locally.smooth(fitted, radius, continuous=True) is fitted
+
+
+def test_local_smoothing_leaves_an_unresolved_bend_for_the_final_check():
+    bend = LineString([(x, -x**2 / (2 * 12 * .8)) for x in range(-40, 41, 2)])
+    assert fix_locally.smooth(bend, 12., continuous=True) is bend
+    assert draw_passes.tight_curves(bend, 12., continuous=True)
+
+
 def test_local_edge_also_trims_the_rip_and_restations():
     p = SimpleNamespace(min_row=40., machine_width=6., r_machine=12., fs=True)
     g = LineString([(1, 5), (149, 5)])

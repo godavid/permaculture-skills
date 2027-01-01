@@ -41,6 +41,7 @@ from shapely.ops import substring
 import common as k
 import fetch_terrain
 import plan_report
+from plan_version import planner_version
 
 SCRIPTS = Path(__file__).absolute().parent
 DEFAULTS = SCRIPTS.parent / "config" / "keyline-defaults.toml"
@@ -48,6 +49,8 @@ NOTE = "decisions.md"
 MIN_VALLEY_M = 150.0      # shorter valleys are served by a neighbour's keyline
 MAX_RISK = 0.10           # share of risky row length up to which long rows may be recommended
 TOO_RISKY = 0.25          # above this share no plan is recommended
+NEAR_LENGTH = 0.95        # comparable row length, within a family and between long and water
+TRIAL_SKEW_PCT = 0.2      # experimental fall per metre away from a valley, in percent
 LEVEL_PCT = 0.3           # a ripped line flatter than this is treated as level (inference, not a sourced limit)
 MACHINES = {              # width and turning radius in metres when the user does not know them
     "silvopasture": (3.0, 6.0), "orchard": (2.5, 5.0), "alley": (6.0, 9.0), "subsoiling": (3.0, 6.0)}
@@ -286,7 +289,9 @@ class Project:
 
     def __init__(self, folder):
         self.folder = folder
-        self.config = tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))
+        defaults = DEFAULTS.read_bytes()
+        self.defaults_sha256 = hashlib.sha256(defaults).hexdigest()
+        self.config = tomllib.loads(defaults.decode("utf-8"))
         self.config["decisions"] = {}
         self.reasons = []
         self.warnings = []
@@ -361,6 +366,26 @@ def choose_threshold(project, expert):
                    "A smaller value finds more, shorter valleys.")
 
 
+def keypoint_evidence(project, points, chosen):
+    """Step 03 compares only the first profile break with the contour estimate in its valley."""
+    first = {p.valley_id: p for p in points.itertuples() if p.type_name == "A" and p.rank == 1}
+    contour = {p.valley_id: p for p in points.itertuples() if p.type_name == "B"}
+    for p in points[points.id.isin(chosen)].itertuples():
+        a, b = first.get(p.valley_id), contour.get(p.valley_id)
+        if a and b and p.id in (a.id, b.id) and p.strength in ("strong", "weak"):
+            note = (f"The valley profile ({a.id}) and contour spacing ({b.id}) differ by "
+                    f"{abs(a.z_m - b.z_m):.2f} m in elevation.")
+            if p.strength == "strong":
+                project.reasons.append(note)
+            else:
+                project.warnings.append(f"{note} Check the break in slope at {p.id} on site.")
+        else:
+            project.warnings.append(f"{p.id} has no direct comparison between the valley profile and contour spacing. "
+                                    "Check the break in slope on site.")
+        if p.confluence:
+            project.warnings.append(f"{p.id} is near a confluence. Check where the two flows meet before staking.")
+
+
 def choose_keypoints(project, expert):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
@@ -385,6 +410,7 @@ def choose_keypoints(project, expert):
                     f"{p.gradient_below_pct:.1f}%.")
     if chosen:
         project.decide("keypoints", chosen)
+        keypoint_evidence(project, points, chosen)
         taken = set(points[points.id.isin(chosen)].valley_id)
         others = sorted(set(points[points.type_name.isin(["A", "B"])].valley_id) - taken)
         if others:
@@ -437,9 +463,9 @@ def choose_directions(project, expert):
     if not proposed:
         raise SiteError("No starting line was found. Check the keypoints and the boundary.")
     project.decide("guideline_directions", proposed,
-                   "Rows lie in groups, parallel to level lines: first the ones through the keypoints, then wherever "
-                   "another level line adds the most row length. Every row is then measured, so the direction of the "
-                   "water is checked, not assumed."
+                   "Row groups start from contours through the chosen points, then from additional contours. "
+                   "A skew tilts the surface used to draw these contours. We measure each finished row "
+                   "on the original terrain to check the direction of the water."
                    + (" The lines are straightened (bundle.straightness_m), so they leave the level line in places and "
                       "fall more steeply there." if project.config["bundle"]["straightness_m"]["value"] else ""))
 
@@ -453,7 +479,7 @@ FAMILIES = {
              "towards a valley: do not rip there."),
     "water": ("Water first", "Rows are cut where a ripped line would run too steeply or lead water into a valley. "
               "More and shorter rows, more turning."),
-    "wide": ("Wider alleys", "The better of the other two layouts with one more machine pass between the rows. "
+    "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
              "Fewer trees, less work in the rows."),
 }
 FIT = ["--local", "--rim-offset-shift", "--new-turn-area"]
@@ -483,10 +509,15 @@ def plan_settings(project, a, rule, style, spacing):
 
 
 def draw(project, a, family, rule, style):
-    name = family + (f"-{style}" if style else "")
     spacing = a["spacing"] + (a["width"] if family == "wide" else 0)
-    config = project.write(f"config/{name}.toml", **plan_settings(project, a, rule, style, spacing))
+    settings = plan_settings(project, a, rule, style, spacing)
+    # Step 04 must still match the base project at precheck. The option then redraws its guides.
+    skew = settings.pop("guidelines__skew_pct", None)
+    name = family + (f"-{style}" if style else "") + ("-graded" if skew is not None else "")
+    config = project.write(f"config/{name}.toml", **settings)
     command = ["--target", f"plans/{name}", "--tree-spacing", a["trees"], *STYLES[style][1]]
+    if skew is not None:
+        command += ["--skew", skew]
     if spacing != a["spacing"]:    # the guidelines were checked with the project's own spacing
         command += ["--row-spacing", spacing]
     if a["between"]:
@@ -496,22 +527,24 @@ def draw(project, a, family, rule, style):
         s = json.loads((project.folder / f"plans/{name}/summary.json").read_text(encoding="utf-8"))
     except (SiteError, OSError):
         log = (project.folder / "logs" / f"plan-{name}.txt").read_text(encoding="utf-8").strip().splitlines()
-        return dict(id=name, family=family, ok=False, error=log[-1] if log else "the drawing step gave no result")
+        return dict(id=name, family=family, ok=False, skew_pct=skew if skew is not None else k.value(project.config, "guidelines.skew_pct"),
+                    error=log[-1] if log else "the drawing step gave no result")
     with project.gdal:
         rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
         water = water_check(project, f"plans/{name}")
     names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
     checks = {f: s["file_sha256"][f] for f in names}
-    if water["risk_share"]:
-        checks["no-rip.gpkg"] = hashlib.sha256((project.folder / "plans" / name / "no-rip.gpkg").read_bytes()).hexdigest()
+    for f in ["guidelines.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
+        checks[f] = hashlib.sha256((project.folder / "plans" / name / f).read_bytes()).hexdigest()
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
                 config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
-                spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
+                spacing_m=spacing, skew_pct=s["adjustment"]["guidelines.skew_pct"],
+                tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
                 median_m=float(rows.length.median()), min_radius_m=min_radius(s["curve"]),
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
                 turning=s["coverage_share"]["headland_ratio"],
                 **water,
-                passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s))
+                passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s, project.folder / "plans" / name))
 
 
 def min_radius(curve):
@@ -519,7 +552,27 @@ def min_radius(curve):
     return min((c["min_radius_m"] for c in curve if c["min_radius_m"] is not None), default=math.inf)
 
 
-def problems(s):
+def failed_step(folder, report, row_id):
+    """Show one failed row when the drawing's diagnostic report is available."""
+    fallback = f"See {report} for the failed check"
+    if folder is None:
+        return fallback
+    try:
+        data = json.loads((folder / report).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fallback
+    for row in data.get("rows", []):
+        if row.get("passed") or row.get("accepted") or not row.get(row_id):
+            continue
+        for reason in row.get("reasons", []):
+            if reason == "short row":  # information only in step 07
+                continue
+            why = k.REASONS.get(reason, reason.replace("_", " "))
+            return f"Row {row[row_id]} failed because {why} (see {report})"
+    return fallback
+
+
+def problems(s, folder=None):
     found = []
     tight = max((c["tight_row_count"] for c in s["curve"]), default=0)
     faulty = s["continuous_curve"]["rows"]["faulty_line_count"]
@@ -531,8 +584,17 @@ def problems(s):
         found.append(f"{len(s['banned_rows'])} rows enter ground that must stay clear")
     if s["short_rows"]:
         found.append(f"{len(s['short_rows'])} rows are too short")
-    if not s["geometry_ok"] and not found:
-        found.append("some rows failed a slope, spacing or length check (see report/07-measure.json)")
+    if not s["geometry_ok"]:
+        steps = []
+        if s.get("bundle_code"):
+            steps.append(failed_step(folder, "report/05-bundles.json", "id"))
+        if s.get("metrics_code"):
+            steps.append(failed_step(folder, "report/07-measure.json", "row_id"))
+        # Extra detail must not change the number of problems used to rank drafts.
+        if steps and found:
+            found[-1] += ". " + ". ".join(steps)
+        elif not found:
+            found.append(". ".join(steps) or "a geometry check failed (see summary.json)")
     return found
 
 
@@ -622,7 +684,7 @@ def layout_checks(project, plan):
 
 
 def draw_all(project, a, workers):
-    """Two styles for every family first; the smoother ones only where none passed."""
+    """Try smoother styles where none passed, then one optional water trial with a sloping guide."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
@@ -635,19 +697,76 @@ def draw_all(project, a, workers):
 
     with ThreadPoolExecutor(workers) as pool:
         family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
-        leader = recommend(best(results))[0]
+        initial = best(results)
+        leader = recommend(initial)[0]
         family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), CUT_FOR_WATER)})
+    water = next((r for r in initial if r["family"] == "water"), None)
+    if (water and (not water["ok"] or water["risk_share"] > 0) and "guidelines.skew_pct" not in project.fixed
+            and k.value(project.config, "guidelines.skew_pct") == 0
+            and all(k.value(project.config, key) >= TRIAL_SKEW_PCT for key in (
+                "guidelines.skew_margin_max_pct", "metrics.p90_max_pct", "metrics.max_max_pct"))):
+        rule = dict(CUT_FOR_WATER, guidelines__skew_pct=TRIAL_SKEW_PCT)
+        trial = draw(project, a, "water", rule, water["style"])
+        results.append(trial)
+        # A longer trial must not push a safer drawing below the length cutoff.
+        if trial["ok"] and water["ok"] and trial["risk_share"] > water["risk_share"]:
+            trial["skip_reason"] = f"{trial['id']} would increase the share of risky length compared with {water['id']}."
+        project.reasons.append(
+            f"For {trial['id']} we tried a drop of {TRIAL_SKEW_PCT:g} m for every 100 m farther from a valley. "
+            "This is an experiment on the guide surface. The slope along an actual row can differ."
+            + (" The trial produced no drawing." if not trial.get("rows") else "")
+            + (" " + trial["skip_reason"] if "skip_reason" in trial else ""))
     return results
 
 
-def best(results):
-    """The longest passing drawing of every family; without one, the drawing with the fewest problems."""
+def risk_text(share):
+    """Keep a marginal breach of the recommendation limit visible after rounding."""
+    text = f"{share:.1%}"
+    return f"over {TOO_RISKY:.0%}" if share > TOO_RISKY and text == f"{TOO_RISKY:.1%}" else text
+
+
+def best(results, reasons=None):
+    """Keep one drawing per family, checking geometry and the risk limit before comparing lengths."""
     chosen = []
+    if reasons is not None:
+        reasons.append("For each layout we compare drawings that pass geometry. Where possible we limit risky "
+                       f"length to {TOO_RISKY:.0%}. Among drawings with at least {NEAR_LENGTH:.0%} of the longest "
+                       "remaining total row length we prefer lower risk, then more length. If none passes geometry "
+                       "we show the draft with the fewest problems, then the longest. Names break ties.")
     for family in FAMILIES:
-        mine = [r for r in results if r["family"] == family and "rows" in r and r["rows"]]
-        if mine:
-            chosen.append(max(mine, key=lambda r: (r["ok"], -len(r["problems"]), r["length_m"])))
+        mine = [r for r in results if r["family"] == family and r.get("rows") and not r.get("skip_reason")
+                and math.isfinite(r["length_m"]) and math.isfinite(r["risk_share"])]
+        if not mine:
+            continue
+        passing = [r for r in mine if r["ok"]]
+        if not passing:
+            chosen.append(min(mine, key=lambda r: (len(r["problems"]), -r["length_m"], r["id"])))
+            continue
+        eligible = [r for r in passing if r["risk_share"] <= TOO_RISKY] or passing
+        cutoff = NEAR_LENGTH * max(r["length_m"] for r in eligible)
+        pick = min((r for r in eligible if r["length_m"] >= cutoff),
+                   key=lambda r: (r["risk_share"], -r["length_m"], r["id"]))
+        chosen.append(pick)
+        longest = max(passing, key=lambda r: (r["length_m"], r["risk_share"], r["id"]))
+        if reasons is not None and pick["risk_share"] < longest["risk_share"]:
+            why = (f"exceeds the {TOO_RISKY:.0%} risk limit" if longest["risk_share"] > TOO_RISKY >= pick["risk_share"]
+                   else f"has higher risk at comparable length (at least {NEAR_LENGTH:.0%})")
+            reasons.append(f"Kept {pick['id']} ({pick['length_m']:,.0f} m, {risk_text(pick['risk_share'])} risky). "
+                           f"{longest['id']} ({longest['length_m']:,.0f} m, {risk_text(longest['risk_share'])} risky) {why}.")
     return chosen
+
+
+def attempts(results, plans):
+    """Only the measurements needed to compare drawings, without paths or failure logs."""
+    kept = {p["id"] for p in plans}
+
+    def finite(value):
+        return value if value is not None and math.isfinite(value) else None
+
+    return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")), skew_pct=finite(r.get("skew_pct")),
+                 geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
+                 risk_share=finite(r.get("risk_share")), kept=r["id"] in kept,
+                 skip_reason=r.get("skip_reason")) for r in results]
 
 
 def recommend(plans):
@@ -659,7 +778,7 @@ def recommend(plans):
     pick = min(passing.values(), key=lambda p: p["risk_share"])
     text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if long and long["risk_share"] <= MAX_RISK and not (
-            water and water["risk_share"] < long["risk_share"] and water["length_m"] >= 0.95 * long["length_m"]):
+            water and water["risk_share"] < long["risk_share"] and water["length_m"] >= NEAR_LENGTH * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
     elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
         pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
@@ -669,7 +788,7 @@ def recommend(plans):
         pick = min(passing.values(), key=lambda p: p["risk_share"])
         text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if pick["risk_share"] > TOO_RISKY:
-        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
+        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
     if pick["risk_share"] >= 0.005:
         text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
@@ -713,6 +832,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     out = Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         raise SiteError(f"The output folder is not empty: {out}. Choose a new one.")
+    project = Project(out)
+    planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     data = out / "data"
     data.mkdir(parents=True)
     shutil.copyfile(site_file, out / "site.json")
@@ -732,7 +853,6 @@ def make(site_file, out, workers, terrain_source="auto"):
     land = shapely.union_all(pyogrio.read_dataframe(data / "boundary.gpkg", layer="boundary").geometry.values)
     layers, avoided, unused = avoid_layers(site.get("avoid") or [], folder, data, crs, land)
 
-    project = Project(out)
     project.reasons.extend(why)
     for key, value in dict(title=a["name"], crs=crs, dem="data/dem.tif", boundary="data/boundary.gpkg|boundary",
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
@@ -778,7 +898,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "unknown, not flat.")
     print("3/5 keypoints", flush=True)
     project.run("find_keypoints", allowed=(0, 3))
-    plans, choice, text = [], None, ""
+    results, plans, choice, text = [], [], None, ""
     if not sketch:
         choose_keypoints(project, expert)
         project.write()
@@ -789,7 +909,7 @@ def make(site_file, out, workers, terrain_source="auto"):
         project.run("draw_guidelines")
         print("4/5 drawing and measuring plans", flush=True)
         results = draw_all(project, a, workers)
-        plans = best(results)
+        plans = best(results, project.reasons)
         if not plans:
             raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
         for family in set(FAMILIES) - {p["family"] for p in plans}:
@@ -797,6 +917,7 @@ def make(site_file, out, workers, terrain_source="auto"):
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         choice, text = recommend(plans)
         for plan in plans:
+            plan["risk_text"] = risk_text(plan["risk_share"])
             plan["layout"] = layout_checks(project, plan)
             if plan["ok"]:    # a draft is not for marking out
                 stakes(project, a, plan)
@@ -804,10 +925,12 @@ def make(site_file, out, workers, terrain_source="auto"):
                 warnings.append(f"No stake-out table for {plan['title']}: {plan['stakes_error'].splitlines()[-1]}")
     warnings.extend(project.warnings)
     print("5/5 map and files", flush=True)
-    summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
+    summary = dict(name=a["name"], sketch=sketch, planner=planner, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
+                   low_check=dict(window_m=float(k.value(project.config, "metrics.window_m")), min_pct=LEVEL_PCT),
                    limits_changed=any(k.startswith("metrics.") for k in project.fixed),
-                   reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
+                   reasons=project.reasons, attempts=attempts(results, plans), plans=plans,
+                   recommended=choice, recommendation=text)
     (out / NOTE).write_text("# Choices and reasons\n\n" + "\n".join(f"- {r}" for r in project.reasons) + "\n",
                             encoding="utf-8")
     with tempfile.TemporaryDirectory(dir=out) as snapshot:
@@ -890,7 +1013,7 @@ def main(argv=None):
     for p in s["plans"]:
         star = "recommended" if p["id"] == s["recommended"] else ""
         trees = "" if s["answers"]["use"] == "subsoiling" else f"{p['trees']:6d} trees "
-        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {trees} {p['risk_share']:4.0%} risky  "
+        print(f"  {p['title']:14} {p['rows']:4d} rows {p['length_m']:8.0f} m {trees} {p['risk_text']} risky  "
               f"{'passed' if p['ok'] else 'DRAFT: ' + '; '.join(p['problems'])} {star}")
     if s["plans"]:
         print(s["recommendation"])

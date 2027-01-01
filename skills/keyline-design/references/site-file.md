@@ -117,3 +117,47 @@ there is no pair within twice the target.
 `used_points` lists the chosen keypoints or guide points whose groups kept at least one row. `from_guides_m` sums
 the rows of those groups, including offsets. A line on the map through a point is a guide. A group can lose every
 row during fitting, in which case the point is in `unused_points`.
+
+### Check why one drawing survived
+
+The planner tries two styles for each layout. It tries smoother pairs only if neither passes the row
+checks. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
+95% to 100% of the longest remaining length it prefers the smaller risky share, then the longer
+drawing. If every drawing fails, the one with the fewest reported problems is a draft.
+
+For a Water first drawing with some risk or a failed check, the planner can also try one shallow
+grade. This experiment lowers the guide contours by 0.2 m for every 100 m farther from the valley.
+It leaves the terrain and slope limits unchanged and measures the actual rows again. A trial with
+more risky length as a share of the total cannot replace a passing Water first drawing. Set
+`"guidelines.skew_pct": 0` under `expert.settings` to keep the guides level. Any explicit grade,
+including zero, takes precedence. A grade above the site's limits is never tried automatically.
+
+Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
+means the drawing appears on the map. Only `recommended` identifies the planner's first choice.
+Ripping risk combines steep stretches and stretches leading towards a valley, counting overlap once.
+
+### Find places to check after rain
+
+Open a valley profile on the map page to see the selected keypoint against the measured heights.
+Distances start at the top of that profile. The vertical scale is stretched. The note below the
+chart flags missing heights at either end. Check the change of slope on site, especially where
+valleys meet.
+
+Purple rings on a passing drawing mark dips in a tree row or a ripped line. The terrain must rise on both
+sides by at least 0.3% on average over half the slope window. At the default 15 m each way, this
+is only 4.5 cm. On a flat bottom the marker prefers the centre. If that fails it checks other
+positions along the bottom for a sufficient rise both ways. Height errors alone can cause a
+signal. Short rows, the ends of rows and gaps in the terrain can leave dips undetected.
+A low point says nothing about how water leaves across the row.
+
+Open the list under the map for distances along each row, measured from its first vertex. The
+`row_lows` layer of the plan GeoPackage holds the same points in the project CRS when any are
+found. `left_rise_m` is the rise towards the start and `right_rise_m` towards the end. These field
+checks leave the red stretches and every machine limit unchanged.
+
+### Compare runs after an update
+
+The bottom of the map shows the first twelve characters of two SHA-256 hashes. The first identifies
+the installed planner scripts at the start of the run. The second identifies the defaults file that
+the planner read. See `planner` in `result/plan.json` for the full hashes and Python, GDAL and package
+versions. To reproduce a run, also keep your inputs, answers, settings and decisions.

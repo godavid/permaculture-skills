@@ -18,6 +18,10 @@ import rasterio
 from rasterio.windows import from_bounds
 import shapely
 
+import common as k
+from row_lows import row_lows
+from valley_profiles import profiles
+
 MAX_PIXELS = 1400
 
 
@@ -126,6 +130,25 @@ def nice(length):
     return max(b * base for b in (1, 2, 5) if b * base <= length)
 
 
+def low_marks(lows, x0, y1, size):
+    """Map and text use the same row ids and the same distances measured along each row."""
+    marks, items = [], []
+    for pt in lows.itertuples():
+        name = escape(str(pt.row_id))
+        x, y = pt.geometry.x - x0, y1 - pt.geometry.y
+        marks.append(f'<circle class="low" cx="{x:.2f}" cy="{y:.2f}" r="{size:.2f}">'
+                     f'<title>{name} · {pt.chainage_m:.1f} m along row</title></circle>')
+        items.append(f"<tr><th scope='row'>{name}</th><td>{pt.chainage_m:.1f}</td>"
+                     f"<td>{pt.left_rise_m:.3f}</td><td>{pt.right_rise_m:.3f}</td></tr>")
+    if not items:
+        return "", ""
+    return "".join(marks), (
+        f'<details class="low-list"><summary>{len(items)} local low point{"s" if len(items) != 1 else ""} to check</summary>'
+        '<div class="scroll"><table><thead><tr><th scope="col">Row</th><th scope="col">From start (m)</th>'
+        '<th scope="col">Rise towards start (m)</th><th scope="col">Rise towards end (m)</th>'
+        '</tr></thead><tbody>' + "".join(items) + '</tbody></table></div></details>')
+
+
 def write(project, summary, drawings):
     folder = project.folder / "result"
     folder.mkdir()
@@ -147,18 +170,31 @@ def write(project, summary, drawings):
            layer("excluded", "base/landform.gpkg", "excluded_areas"),
            layer("ridge", "base/landform.gpkg", "ridge_lines", near=True),
            layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
+    surface, lists = None, {}
     for p in summary["plans"]:
         source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
         p["files"] = exports(project, summary, p, folder, source)
+        marks = ""
+        if p["ok"]:
+            if surface is None:
+                surface = k.Surface.open_raster(project.folder / "raster/work-dem.tif")
+            package = folder / f"{p['family']}-plan.gpkg"
+            rows = project.layer(package, "rows").sort_values("id")
+            step = max(2., float(k.value(project.config, "metrics.sampling_step_m")))
+            lows = row_lows(rows, surface, step_m=step, **summary["low_check"])
+            p["low_points"] = len(lows)
+            if len(lows):
+                lows.to_file(package, layer="row_lows", driver="GPKG")
+                marks, lists[p["id"]] = low_marks(lows, x0, y1, span / 230)
+        lines = project.layer(source / "guidelines.gpkg", "start_lines")
+        used = project.config["decisions"]["guideline_directions"]["value"]
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")
-                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags) + "</g>")
-    if not summary["sketch"]:
-        lines = project.layer("base/guidelines.gpkg", "start_lines")
-        used = project.config["decisions"]["guideline_directions"]["value"]
-        svg.append(drawn("keyline", lines[lines.id.isin(used)].geometry.values))
+                   + layer("row", f"{source}/pattern.gpkg", "rows")
+                   + drawn("keyline", lines[lines.id.isin(used)].geometry.values)
+                   + marks + drawn("flag", flags) + "</g>")
     svg.append(drawn("boundary", [land]))
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     if len(points):
@@ -180,7 +216,14 @@ def write(project, summary, drawings):
              for p in summary["plans"]]
     (folder / "plan.json").write_text(json.dumps({**summary, "plans": plans}, indent=2, default=float) + "\n",
                                       encoding="utf-8")
-    (folder / "map.html").write_text(page(summary, "".join(svg), width, height), encoding="utf-8")
+    charts = ""
+    if not summary["sketch"] and len(points):
+        report = project.folder / "base/report/03-keypoints.json"
+        valleys = json.loads(report.read_text(encoding="utf-8"))["valleys"]
+        charts = profiles(points, project.layer("base/keypoint.gpkg", "valley_profiles"),
+                          float(k.value(project.config, "keypoint.profile_step_m")), valleys)
+    html = page(summary, "".join(svg), width, height, charts, lists)
+    (folder / "map.html").write_text(html, encoding="utf-8")
 
 
 STYLE = """
@@ -204,7 +247,13 @@ h2{font-size:19px;margin:36px 0 8px}
 .keyline{stroke:#111;stroke-width:2.5;stroke-dasharray:10 4}
 .boundary{stroke:#111;stroke-width:2}
 .bar{stroke:#111;stroke-width:4}
-.key{fill:#fff;stroke:#111;stroke-width:2;vector-effect:non-scaling-stroke}
+.key{fill:none;stroke:#111;stroke-width:2;vector-effect:non-scaling-stroke}
+.low{fill:none;stroke:#633a92;stroke-width:2.5;vector-effect:non-scaling-stroke}
+.hide-lows .low{display:none}
+.low-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0 10px}
+.low-toggle[hidden]{display:none}
+.low-toggle input{width:18px;height:18px;accent-color:#633a92}
+.low-list summary{cursor:pointer;font-weight:600;color:#52327c;padding:8px 0}
 .map text{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:3px;vector-effect:non-scaling-stroke}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;border:0;padding:0;margin:0 0 12px}
 .tabs label{cursor:pointer;position:relative}
@@ -226,6 +275,12 @@ const show = () => {
   const plan = document.querySelector('input[name=plan]:checked')?.value ?? document.querySelector('.plan')?.id.slice(5);
   for (const e of document.querySelectorAll('.plan')) e.style.display = e.id === 'plan-' + plan ? '' : 'none';
   for (const e of document.querySelectorAll('.about')) e.hidden = e.id !== 'about-' + plan;
+  const toggle = document.querySelector('#show-lows');
+  if (toggle) {
+    const available = document.querySelector('#plan-' + plan + ' .low');
+    toggle.parentElement.hidden = !available;
+    document.querySelector('.map').classList.toggle('hide-lows', !toggle.checked);
+  }
 };
 document.addEventListener('change', show);
 show();
@@ -245,8 +300,12 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
               ("Target spacing", lambda p: f"{p['spacing_m']:g} ± {p['layout']['tolerance_m']:g} m"),
+              ("Guide surface", lambda p: f"{p['skew_pct']:g}% fall away from valleys" if p["skew_pct"]
+               else "Level contours"),
               ("Within target / unmeasured",
                lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
+              ("Too close / too far apart",
+               lambda p: f"{p['layout']['too_close_share']:.1%} / {p['layout']['too_wide_share']:.1%}"),
               ("Closest rows, including tips",
                lambda p: f"{p['layout']['closest_m']:.2f} m" if p["layout"]["closest_m"] is not None
                else f"no pair within {2 * p['spacing_m']:g} m"),
@@ -256,6 +315,8 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
                lambda p: f"{p['min_radius_m']:.1f} m radius" if p["min_radius_m"] < 1e4 else "straight"),
+              ("Do not rip (overlaps counted once)", lambda p: p["risk_text"]),
+              ("Low points to check", lambda p: str(p.get("low_points", "draft, not checked"))),
               (f"Too steep to rip (over {limit:g}%)",
                lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
               ("Leads water to a valley (falls more than 0.3%)",
@@ -275,13 +336,17 @@ def compare(plans, subsoiling, limit, limits_changed):
             "the target and ignore gaps above the target that cross more than 0.5 m of excluded ground. "
             "Unmeasured means neither side gives a usable gap. The minimum distance still includes tips and "
             "rows across paths.</p>"
-            "<p>Row strips and headlands are shares of the workable area. The water checks use all measured "
-            "length, including any plough passes between rows.</p>"
+            "<p>Row strips and headlands are shares of the workable area. The red warnings refer to all "
+            "measured length, including any plough passes between rows.</p>"
+            "<p>Low points are checked only along rows with a full window of measured elevations. "
+            "The check skips row ends, short rows, gaps in the terrain data and passes between rows. "
+            "Rises are rounded to 0.001 m to show the threshold. Terrain accuracy can be lower. "
+            "A zero count does not rule out ponding.</p>"
             "<p>A selected point can guide a group without a row passing through the point. "
             "Other groups follow additional contours.</p>")
 
 
-def page(s, svg, width, height):
+def page(s, svg, width, height, charts, lists):
     plans, kind = s["plans"], "sketch" if s["sketch"] else "plan"
     subsoiling, terrain = s["answers"]["use"] == "subsoiling", s["terrain"]
     first = next((p for p in plans if p["id"] == s["recommended"]), plans[0] if plans else None)
@@ -305,13 +370,24 @@ def page(s, svg, width, height):
         legend.append(("pass", "plough pass between rows"))
     legend = "".join(f'<li><svg viewBox="0 0 24 8" aria-hidden="true"><path class="{c}" d="M0 4H24"/></svg>{n}</li>'
                      for c, n in legend)
-    about = "".join(f'<p class="about" id="about-{p["family"]}">{escape(p["about"])}</p>' for p in plans)
+    toggle, check = "", ""
+    if lists:
+        half = s["low_check"]["window_m"] / 2
+        toggle = ('<label class="low-toggle"><input type="checkbox" id="show-lows" checked>'
+                  'Show low points along rows (purple rings)</label>')
+        check = (f'<p>The ground rises by at least {s["low_check"]["min_pct"]:g}% on average over {half:g} m '
+                 'along the row in each direction. Walk these points after rain. Small rises can be survey noise. '
+                 'These points alone cannot tell you where water will collect.</p>')
+    about = "".join(f'<section class="about" id="about-{p["family"]}"><p>{escape(p["about"])}</p>'
+                    + (check + lists[p["id"]] if p["id"] in lists else "") + "</section>" for p in plans)
+    if charts:
+        charts = "<h2>Keypoints on the valley profiles</h2>" + charts
     warned = "<h2>Check these</h2>" + bullets(s["warnings"]) if s["warnings"] else ""
     kept = "<h2>Kept clear</h2>" + bullets(s["avoided"]) if s["avoided"] else ""
     care = bullets([
         "This is a concept from a terrain model. Check the levels of the keyline on site before you dig or plant.",
         "Walk the keypoints after heavy rain. Check where water slows down and whether the soil is deeper and wetter.",
-        "Ask about buried pipes and cables, and about permits, before you rip or dig.",
+        "Locate existing drains, buried pipes and cables. Check permits before you rip or dig.",
         "The method is experimental. Try one group of rows first and watch where the water goes."])
     data = " ".join([f"{terrain['name']}, {terrain['native_cell_m']:g} m cells.", *(terrain.get("notes") or []),
                      f"Licence: {terrain['licence']}.", terrain.get("attribution") or ""])
@@ -327,12 +403,14 @@ def page(s, svg, width, height):
 <h1>{escape(s['name'])}</h1>
 <p class="lead">{lead}</p>
 {tabs if len(plans) > 1 else ''}
+{toggle}
 <svg class="map" viewBox="0 0 {width:.1f} {height:.1f}" role="img" aria-label="Map of the {kind}, north is up">{svg}</svg>
 <ul class="legend">{legend}</ul>
 <p class="meta">North is up. {s['area_ha']:.1f} ha.</p>
 {about}
 {compare(plans, subsoiling, s['slope_limit_pct'], s['limits_changed']) if plans else ''}
 {warned}
+{charts}
 <h2>Why it looks like this</h2>
 {bullets(s['reasons'])}
 {kept}
@@ -340,6 +418,8 @@ def page(s, svg, width, height):
 {care}
 <h2>Terrain data</h2>
 <p>{escape(data)}</p>
+<p class="meta">Planner scripts <code>{escape(s['planner']['scripts_sha256'][:12])}</code> ·
+defaults <code>{escape(s['planner']['defaults_sha256'][:12])}</code>. See plan.json for full versions.</p>
 </main>
 <script>{SCRIPT}</script>
 </body></html>

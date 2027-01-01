@@ -391,18 +391,22 @@ class Status:
             output[idx[0]] = True
         return output
 
-    def conflict_detail(self, points):
-        """Like `conflict`, but two masks: (too close to a placed row, in a headland)."""
-        row_line = np.zeros(len(points), dtype=bool)
-        main = np.zeros(len(points), dtype=bool)
+    def end_obstacle(self, approach, workable):
+        """Only an accessible neighbouring row can supply the space to turn."""
         tree_index, f_tree_index = self.trees()
+        if f_tree_index is not None and f_tree_index.query(approach, predicate="intersects").size:
+            return "turn"
         if tree_index is not None:
-            idx, d = tree_index.query_nearest(points, max_distance=self.tight, return_distance=True)
-            row_line[idx[0][d < self.tight]] = True
-        if f_tree_index is not None:
-            idx = f_tree_index.query(points, predicate="intersects")
-            main[idx[0]] = True
-        return row_line, main
+            # A nearer row can be across a ditch while a second one is accessible.
+            idx = tree_index.query(approach, predicate="dwithin", distance=self.tight)
+            for j in idx[shapely.distance(approach, tree_index.geometries[idx]) < self.tight]:
+                if not self.foreign:
+                    return "turn"
+                # Clearance still applies across a ditch, but that space is not available.
+                link = shapely.shortest_line(approach, tree_index.geometries[j])
+                if link.length == 0 or workable.covers(link):
+                    return "foreign"
+        return None
 
 
 def gap_gradient_min(ds, P):
@@ -525,6 +529,59 @@ def evaluate_row(ctx, parents, states, labels, previous=None, rips=None, ends=No
     return rows, turn_areas, trimmed
 
 
+def _free_runs(workable, v, s, p, free):
+    """Split free runs at excursions between stations, retaining collisions at both ends."""
+    runs = k.runs(free)
+    if not runs:
+        return
+    if workable.covers(v):
+        yield from runs
+        return
+    xy = shapely.get_coordinates(v)
+    at = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+    for start, end in runs:
+        stack = [(start, end)]
+        while stack:
+            a, b = stack.pop()
+            if b <= a:
+                continue
+            # Keep the vertices. A chord can miss an excursion or cut a corner.
+            i, j = np.searchsorted(at, [s[a], s[b]])
+            trace = LineString(np.vstack((p[a], xy[i:j], p[b])))
+            if workable.covers(trace):
+                continue
+            if b == a + 1:
+                yield start, a
+                start = b
+            else:
+                middle = (a + b) // 2
+                stack.extend(((middle, b), (a, middle)))  # left half first
+        yield start, end
+
+
+def _trimmed_segments(ctx, v, lab, *, stat=None, new=None):
+    """Map each cut inside the same working area used for drawing, including infill."""
+    s, p = k.resample_again(v, ctx.P.step)
+    codes = CUT_CODES
+    if stat is not None:
+        # Count surviving tree rows and rip gaps too. Only new slots count conflicts.
+        codes = tuple(range(1 if new is not None else 2, 10)) + (RIP_CODES if ctx.P.fs else ())
+    for code in codes:
+        mask = lab == code
+        if new is not None:
+            mask &= new
+        if not mask.any():
+            continue
+        reason = "tight_slot" if code == 1 else LABEL[code]
+        if stat is not None:
+            stat[reason] = stat.get(reason, 0.0) + float(mask.sum()) * ctx.P.step
+        if code == 4 or code in RIP_CODES:
+            continue
+        for start, end in _free_runs(ctx.workable, v, s, p, mask):
+            if end > start:
+                yield reason, substring(v, float(s[start]), float(s[end]))
+
+
 def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=None, ends=None):
     P = ctx.P
     s, p = k.resample_again(v, P.step)
@@ -535,28 +592,33 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
     points = shapely.points(p)
     collision = np.zeros(len(p), dtype=bool)
     idx = np.nonzero(is_inside)[0]
-    if P.l1:
-        # why a point beyond the run end stops it: a row of another bundle (no headland) or a headland
-        collision_id = np.zeros(len(p), dtype=bool)
-        collision_fs = np.zeros(len(p), dtype=bool)
-        for a in states:
-            r_, f_ = a.conflict_detail(points[idx])
-            collision[idx] |= r_ | f_
-            if a.foreign:
-                collision_id[idx] |= r_
-            collision_fs[idx] |= f_
-    else:
-        for a in states:
-            collision[idx] |= a.conflict(points[idx])
+    for a in states:
+        collision[idx] |= a.conflict(points[idx])
     n_s = len(s)
 
-    def end_turn(i):
+    def end_turn(i, last_free):
         """Whether the run end beyond which sample point i lies needs a headland (L1): not if a row
         of another bundle closes the run there (and no headland does); it does at the workable area
         boundary, at the end of the line, and on hitting a headland or a row of the same bundle."""
-        if not P.l1 or i < 0 or i >= n_s or not is_inside[i]:
+        if not P.l1 or i < 0 or i >= n_s:
             return True
-        return not (collision_id[i] and not collision_fs[i])
+        # A narrow gap can split a run even when the next station is free.
+        # Only the approach up to the first field edge can affect this end.
+        approach = substring(v, s[last_free], s[i])
+        if is_inside[i] and ctx.workable.covers(approach):
+            approach = points[i]
+        else:
+            outside = shapely.get_coordinates(approach.difference(ctx.workable))
+            if len(outside):
+                first = shapely.line_locate_point(approach, shapely.points(outside)).min()
+                approach = substring(approach, 0., float(first))
+        foreign = False
+        for state in states:
+            obstacle = state.end_obstacle(approach, ctx.workable)
+            if obstacle == "turn":
+                return True
+            foreign |= obstacle == "foreign"
+        return not foreign
 
     mark_it("conflict", int((is_inside & collision).sum()))
     lab[is_inside & collision] = 1
@@ -574,12 +636,12 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
     # with a separate rip: the side of a bad valley crossing that slopes towards the valley (over the
     # whole parent line); with `bundle.water_rule_flag_only` there is no forbidden side
     v_forbidden = toward_valley_forbidden(ctx, v, s, z) if P.fs and not P.flag_only else None
-    for i0, i1 in k.runs(is_inside & ~collision):
+    for i0, i1 in _free_runs(ctx.workable, v, s, p, is_inside & ~collision):
         a, b = s[i0], s[i1]
         fut = (s >= a) & (s <= b)
         # a headland for each end (without L1, on both ends)
-        turn_a = P.turn_area if end_turn(i0 - 1) else 0.0
-        turn_b = P.turn_area if end_turn(i1 + 1) else 0.0
+        turn_a = P.turn_area if end_turn(i0 - 1, i0) else 0.0
+        turn_b = P.turn_area if end_turn(i1 + 1, i1) else 0.0
         if b - a < turn_a + turn_b + P.min_row:
             mark_it("short_run", int(fut.sum()))
             lab[fut] = 2
@@ -1019,18 +1081,8 @@ def wedge_fill(ctx, bundles, rows, P):
         for v, lab in labels:
             base = status[bundle_key]["label"].get((j, v.wkb))
             new = np.ones(len(lab), dtype=bool) if base is None else np.isin(base, NEW_BASE_LABELS)
-            s_, _ = k.resample_again(v, P.step)
-            for code in (1, 2, 3, 4, 5, 6, 7, 8, 9) + (RIP_CODES if P.fs else ()):
-                m = new & (lab == code)
-                if not m.any():
-                    continue
-                reason = "tight_slot" if code == 1 else LABEL[code]
-                stat[reason] = stat.get(reason, 0.0) + float(m.sum()) * P.step
-                if code == 4 or code in RIP_CODES:
-                    continue
-                for i0, i1 in k.runs(m):
-                    if i1 > i0:
-                        cut_list.append((bundle_key, -j, reason, substring(v, float(s_[i0]), float(s_[i1]))))
+            for reason, piece in _trimmed_segments(ctx2, v, lab, stat=stat, new=new):
+                cut_list.append((bundle_key, -j, reason, piece))
         return len(d)
 
     r = 0
@@ -1085,18 +1137,8 @@ def infill_bundles(ctx, main_lns, bundles, rows, infill, new_turn_areas, P, log)
         log(f"  {bundle_key} infill bundle (level {k.number(mark[i][0], 2)} m): {len(e['rows'])} pieces, "
               f"{k.number(e['length'], 0)} m")
         for j, v, lab in e["labels"]:
-            s_, _ = k.resample_again(v, P.step)
-            for code in (2, 3, 4, 5, 6, 7, 8, 9) + (RIP_CODES if P.fs else ()):
-                m = lab == code
-                if not m.any():
-                    continue
-                stat[LABEL[code]] = stat.get(LABEL[code], 0.0) + float(m.sum()) * P.step
-                if code == 4 or code in RIP_CODES:
-                    continue
-                for i0, i1 in k.runs(m):
-                    if i1 > i0:
-                        cut_list.append((bundle_key, -int(j), LABEL[code],
-                                    substring(v, float(s_[i0]), float(s_[i1]))))
+            for reason, piece in _trimmed_segments(ctx2, v, lab, stat=stat):
+                cut_list.append((bundle_key, -int(j), reason, piece))
     return stat, cut_list
 
 
@@ -2008,13 +2050,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
     cut_recs, cut_geoms = [], []
     for kt in bundles:
         for j, v, lab in kt["labels"]:
-            s_, _ = k.resample_again(v, P.step)
-            for code in CUT_CODES:
-                for i0, i1 in k.runs(lab == code):
-                    if i1 > i0:
-                        cut_recs.append({"block_id": kt["id"], "k": -int(j), "reason": LABEL[code],
-                                        "length_m": float(s_[i1] - s_[i0])})
-                        cut_geoms.append(substring(v, float(s_[i0]), float(s_[i1])))
+            for reason, piece in _trimmed_segments(ctx, v, lab):
+                cut_recs.append({"block_id": kt["id"], "k": -int(j), "reason": reason, "length_m": piece.length})
+                cut_geoms.append(piece)
     for bundle_key, code_k, reason, g in infill_cut:
         cut_recs.append({"block_id": bundle_key, "k": code_k, "reason": reason, "length_m": g.length, "infill_row": True})
         cut_geoms.append(g)
