@@ -48,6 +48,7 @@ NOTE = "decisions.md"
 MIN_VALLEY_M = 150.0      # shorter valleys are served by a neighbour's keyline
 MAX_RISK = 0.10           # share of risky row length up to which long rows may be recommended
 TOO_RISKY = 0.25          # above this share no plan is recommended
+NEAR_LENGTH = 0.95        # comparable row length, within a family and between long and water
 LEVEL_PCT = 0.3           # a ripped line flatter than this is treated as level (inference, not a sourced limit)
 MACHINES = {              # width and turning radius in metres when the user does not know them
     "silvopasture": (3.0, 6.0), "orchard": (2.5, 5.0), "alley": (6.0, 9.0), "subsoiling": (3.0, 6.0)}
@@ -511,7 +512,7 @@ def draw(project, a, family, rule, style):
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
                 turning=s["coverage_share"]["headland_ratio"],
                 **water,
-                passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s))
+                passes_m=(s["passes"] or {}).get("length_m"), problems=problems(s, project.folder / "plans" / name))
 
 
 def min_radius(curve):
@@ -519,7 +520,27 @@ def min_radius(curve):
     return min((c["min_radius_m"] for c in curve if c["min_radius_m"] is not None), default=math.inf)
 
 
-def problems(s):
+def failed_step(folder, report, row_id):
+    """Show one failed row when the drawing's diagnostic report is available."""
+    fallback = f"See {report} for the failed check"
+    if folder is None:
+        return fallback
+    try:
+        data = json.loads((folder / report).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fallback
+    for row in data.get("rows", []):
+        if row.get("passed") or row.get("accepted") or not row.get(row_id):
+            continue
+        for reason in row.get("reasons", []):
+            if reason == "short row":  # information only in step 07
+                continue
+            why = k.REASONS.get(reason, reason.replace("_", " "))
+            return f"Row {row[row_id]} failed because {why} (see {report})"
+    return fallback
+
+
+def problems(s, folder=None):
     found = []
     tight = max((c["tight_row_count"] for c in s["curve"]), default=0)
     faulty = s["continuous_curve"]["rows"]["faulty_line_count"]
@@ -531,8 +552,17 @@ def problems(s):
         found.append(f"{len(s['banned_rows'])} rows enter ground that must stay clear")
     if s["short_rows"]:
         found.append(f"{len(s['short_rows'])} rows are too short")
-    if not s["geometry_ok"] and not found:
-        found.append("some rows failed a slope, spacing or length check (see report/07-measure.json)")
+    if not s["geometry_ok"]:
+        steps = []
+        if s.get("bundle_code"):
+            steps.append(failed_step(folder, "report/05-bundles.json", "id"))
+        if s.get("metrics_code"):
+            steps.append(failed_step(folder, "report/07-measure.json", "row_id"))
+        # Extra detail must not change the number of problems used to rank drafts.
+        if steps and found:
+            found[-1] += ". " + ". ".join(steps)
+        elif not found:
+            found.append(". ".join(steps) or "a geometry check failed (see summary.json)")
     return found
 
 
@@ -640,14 +670,53 @@ def draw_all(project, a, workers):
     return results
 
 
-def best(results):
-    """The longest passing drawing of every family; without one, the drawing with the fewest problems."""
+def risk_text(share):
+    """Keep a marginal breach of the recommendation limit visible after rounding."""
+    text = f"{share:.1%}"
+    return f"over {TOO_RISKY:.0%}" if share > TOO_RISKY and text == f"{TOO_RISKY:.1%}" else text
+
+
+def best(results, reasons=None):
+    """Keep one drawing per family, checking geometry and the risk limit before comparing lengths."""
     chosen = []
+    if reasons is not None:
+        reasons.append("For each layout we compare drawings that pass geometry. Where possible we limit risky "
+                       f"length to {TOO_RISKY:.0%}. Among drawings with at least {NEAR_LENGTH:.0%} of the longest "
+                       "remaining total row length we prefer lower risk, then more length. If none passes geometry "
+                       "we show the draft with the fewest problems, then the longest. Names break ties.")
     for family in FAMILIES:
-        mine = [r for r in results if r["family"] == family and "rows" in r and r["rows"]]
-        if mine:
-            chosen.append(max(mine, key=lambda r: (r["ok"], -len(r["problems"]), r["length_m"])))
+        mine = [r for r in results if r["family"] == family and r.get("rows")
+                and math.isfinite(r["length_m"]) and math.isfinite(r["risk_share"])]
+        if not mine:
+            continue
+        passing = [r for r in mine if r["ok"]]
+        if not passing:
+            chosen.append(min(mine, key=lambda r: (len(r["problems"]), -r["length_m"], r["id"])))
+            continue
+        eligible = [r for r in passing if r["risk_share"] <= TOO_RISKY] or passing
+        cutoff = NEAR_LENGTH * max(r["length_m"] for r in eligible)
+        pick = min((r for r in eligible if r["length_m"] >= cutoff),
+                   key=lambda r: (r["risk_share"], -r["length_m"], r["id"]))
+        chosen.append(pick)
+        longest = max(passing, key=lambda r: (r["length_m"], r["risk_share"], r["id"]))
+        if reasons is not None and pick["risk_share"] < longest["risk_share"]:
+            why = (f"exceeds the {TOO_RISKY:.0%} risk limit" if longest["risk_share"] > TOO_RISKY >= pick["risk_share"]
+                   else f"has higher risk at comparable length (at least {NEAR_LENGTH:.0%})")
+            reasons.append(f"Kept {pick['id']} ({pick['length_m']:,.0f} m, {risk_text(pick['risk_share'])} risky). "
+                           f"{longest['id']} ({longest['length_m']:,.0f} m, {risk_text(longest['risk_share'])} risky) {why}.")
     return chosen
+
+
+def attempts(results, plans):
+    """Only the measurements needed to compare drawings, without paths or failure logs."""
+    kept = {p["id"] for p in plans}
+
+    def finite(value):
+        return value if value is not None and math.isfinite(value) else None
+
+    return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")),
+                 geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
+                 risk_share=finite(r.get("risk_share")), kept=r["id"] in kept) for r in results]
 
 
 def recommend(plans):
@@ -659,7 +728,7 @@ def recommend(plans):
     pick = min(passing.values(), key=lambda p: p["risk_share"])
     text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if long and long["risk_share"] <= MAX_RISK and not (
-            water and water["risk_share"] < long["risk_share"] and water["length_m"] >= 0.95 * long["length_m"]):
+            water and water["risk_share"] < long["risk_share"] and water["length_m"] >= NEAR_LENGTH * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
     elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
         pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
@@ -669,7 +738,7 @@ def recommend(plans):
         pick = min(passing.values(), key=lambda p: p["risk_share"])
         text = "It has the smallest share of risky row length among the plans that passed the row checks."
     if pick["risk_share"] > TOO_RISKY:
-        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {pick['risk_share']:.0%} of the length "
+        return None, (f"No plan can be recommended. Even in the best one, {pick['title']}, {risk_text(pick['risk_share'])} of the length "
                       "is too steep or leads water towards a valley. Ask a local designer, or plant without ripping.")
     if pick["risk_share"] >= 0.005:
         text += (f" In this plan {pick['risk_share']:.0%} of the length is too steep or leads water towards a valley. "
@@ -778,7 +847,7 @@ def make(site_file, out, workers, terrain_source="auto"):
                            "unknown, not flat.")
     print("3/5 keypoints", flush=True)
     project.run("find_keypoints", allowed=(0, 3))
-    plans, choice, text = [], None, ""
+    results, plans, choice, text = [], [], None, ""
     if not sketch:
         choose_keypoints(project, expert)
         project.write()
@@ -789,7 +858,7 @@ def make(site_file, out, workers, terrain_source="auto"):
         project.run("draw_guidelines")
         print("4/5 drawing and measuring plans", flush=True)
         results = draw_all(project, a, workers)
-        plans = best(results)
+        plans = best(results, project.reasons)
         if not plans:
             raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
         for family in set(FAMILIES) - {p["family"] for p in plans}:
@@ -807,7 +876,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     summary = dict(name=a["name"], sketch=sketch, answers=a, terrain=info, crs=crs, area_ha=land.area / 1e4,
                    avoided=avoided, warnings=warnings, slope_limit_pct=project.config["metrics"]["p90_max_pct"]["value"],
                    limits_changed=any(k.startswith("metrics.") for k in project.fixed),
-                   reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
+                   reasons=project.reasons, attempts=attempts(results, plans), plans=plans,
+                   recommended=choice, recommendation=text)
     (out / NOTE).write_text("# Choices and reasons\n\n" + "\n".join(f"- {r}" for r in project.reasons) + "\n",
                             encoding="utf-8")
     with tempfile.TemporaryDirectory(dir=out) as snapshot:
