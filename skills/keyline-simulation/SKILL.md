@@ -32,6 +32,10 @@ This runs three times as many cases. It repeats both soil states with the slot a
 with both effects off. The last run should match untreated land. If the ranking changes with the slot alone,
 check infiltration in the field before using it to choose a layout.
 
+Report any change of sign and any difference with both effects off. When `rain.md` lists new flow
+along a ripped strip, identify the plan and soil state and ask where that water goes. A smaller peak
+at the field outlet does not settle whether the receiving ground can take the flow.
+
 Tell the user:
 
 - how much more soaks in than without ripping, in mm and as a share, and whether the plans really differ;

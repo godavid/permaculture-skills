@@ -89,3 +89,32 @@ def test_gain_uses_matching_control_for_each_soil_and_effect():
     text = c.table(result, {"one": "Rows"}, "loam", 40, 60)
     assert "| Rows | +2.000 m³ | -1.000 m³ | +0.000 m³ |" in text
     assert "| Rows | +4.000 m³ | -2.000 m³ | +0.000 m³ |" in text
+    assert text.count("The gain changes sign with the slot alone for Rows.") == 2
+    assert "New flow along a ripped strip" not in text
+    assert "The run with both effects off differs" not in text
+    result["plans"][1]["cases"]["wet-none.storm"]["infiltration_m3"] += .1
+    result["plans"][1]["cases"]["wet-slot.storm"]["infiltration_m3"] = 11.0001
+    text = c.table(result, {"one": "Rows"}, "loam", 40, 60)
+    assert text.count("The gain changes sign with the slot alone for Rows.") == 1
+    assert text.count("The run with both effects off differs from untreated land for Rows.") == 1
+
+
+def test_strip_warning_is_specific_to_plan_soil_and_reference():
+    def plan(name):
+        record = dict(infiltration_m3=10., subsoiling_m=0., outflow_m3=0., lower_quarter_mm=0., cv=0., peak_l_s=0.)
+        return dict(id=name, cases={f"{state}{tag}.storm": record for state in c.EMPTY_PORES
+                                   for tag in ("", "-slot", "-none")})
+
+    def load(base, name, key):
+        return dict(base=base, candidate=name, load={key: {"new_strip": {"max_strip_peak_l_s": 1.2}}})
+
+    first = load("untreated", "one", "moist.storm")
+    second = load("untreated", "two", "wet-slot.storm")
+    log = [dict(vs_base=first, vs_previous=first, vs_earthwork=None),
+           dict(vs_base=second, vs_previous=load("one", "two", "moist.storm"), vs_earthwork=None)]
+    result = dict(area_m2=1000, cell_m=1, plans=list(map(plan, ["untreated", "one", "two"])), log=log)
+    text = c.table(result, {"one": "North", "two": "South (draft)"}, "loam", 40, 60)
+    moist, wet = text.split("## Wet soil")
+    assert moist.count("- North (main run)") == 1 and "- South" not in moist
+    assert wet.count("- South (draft) (slot alone)") == 1 and "- North" not in wet
+    assert "receiving ground" in text

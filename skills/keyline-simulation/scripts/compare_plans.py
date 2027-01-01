@@ -27,6 +27,7 @@ import pyogrio
 import rasterio
 
 import simulate
+from metrics import new_strips
 
 # Conductivity in cm/h, suction head in cm, effective porosity (Rawls et al. 1983, Table 2).
 SOILS = {
@@ -81,6 +82,7 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False):
 def table(outcome, titles, soil, rain_mm, minutes):
     area = outcome["area_m2"]
     base = next(p for p in outcome["plans"] if p["id"] == "untreated")
+    loads = {(p, rain) for source, p, rain in new_strips(outcome.get("log", [])) if source == base["id"]}
     lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
              "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
     for state in EMPTY_PORES:
@@ -103,6 +105,7 @@ def table(outcome, titles, soil, rain_mm, minutes):
         lines.append("")
         slot, off = f"{state}-slot.storm", f"{state}-none.storm"
         if slot in base["cases"]:
+            reversed_gain, failed_control = [], []
             lines += ["### Does the gain depend on faster infiltration?", "",
                       "Extra water soaked in relative to untreated land in each run. With the slot alone, water can "
                       "still collect and move along the slot. With both effects off, the gain should be zero.", "",
@@ -113,10 +116,32 @@ def table(outcome, titles, soil, rain_mm, minutes):
                     continue
                 gains = [p["cases"][key]["infiltration_m3"] - base["cases"][key]["infiltration_m3"]
                          for key in (case, slot, off)]
-                lines.append(f"| {titles.get(p['id'], p['id'])} | " +
-                             " | ".join(f"{g:+.3f} m³" for g in gains) + " |")
+                name = titles.get(p["id"], p["id"])
+                lines.append(f"| {name} | " + " | ".join(f"{g:+.3f} m³" for g in gains) + " |")
+                # Flag changes visible at the precision printed in this table.
+                main_gain, slot_gain, residual = (round(g, 3) for g in gains)
+                if main_gain * slot_gain < 0:
+                    reversed_gain.append(name)
+                if residual:
+                    failed_control.append(name)
             lines += ["", "If the advantage disappears or reverses with the slot alone, check the effect of ripping "
                       "on infiltration in the field before relying on it.", ""]
+            if reversed_gain:
+                lines += [f"The gain changes sign with the slot alone for {', '.join(reversed_gain)}.", ""]
+            if failed_control:
+                lines += [f"The run with both effects off differs from untreated land for {', '.join(failed_control)}. "
+                          "Check this comparison before using it.", ""]
+        notes = []
+        for p in outcome["plans"]:
+            runs = [label for key, label in ((case, "main run"), (slot, "slot alone"), (off, "both effects off"))
+                    if (p["id"], key) in loads]
+            if runs:
+                notes.append(f"- {titles.get(p['id'], p['id'])} ({', '.join(runs)})")
+        if notes:
+            lines += ["### New flow along a ripped strip", "",
+                      "Compared with untreated land, the model found flow in a strip where there was none before. "
+                      "Check where this water goes and inspect the receiving ground on site. "
+                      "The model cannot tell whether it will do harm.", "", *notes, ""]
     return "\n".join(lines + [
         f"Computed on {outcome['cell_m']:g} m cells. **Soaked in** is the average over the whole land. **Driest quarter** is the average of the quarter of the land "
         "that got the least. **Unevenness** is the relative scatter between squares: lower is more even.", "",
