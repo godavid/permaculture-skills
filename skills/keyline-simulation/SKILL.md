@@ -34,8 +34,14 @@ selected before the storm runs.
 Mention any change recorded in `rain.md`. A small difference can depend on the grid.
 
 Keep the whole design folder together. The comparison checks the rows, passes and no-rip areas
-against the measured files listed in `result/plan.json`. For exclusions it checks the number of
-layers against the list of areas kept clear. Older runs without checksums still need
+against the measured files listed in `result/plan.json`. Each drawing's `summary.json` ties the
+rows and passes to the work DEM, boundary, excluded ground and tree spacing. A fixed-length
+trial checks the same inputs before shortening the strips. This check does not certify a new
+driving route or change which drawing the planner recommends.
+
+If an older run did not record the measurement file and it is missing, the comparison warns
+that it cannot check the site against the drawing. The layer count alone cannot tell whether
+an exclusion moved. Older runs without checksums still need
 the no-rip layer if they report risky length, including older separate lengths for steep and
 valley-bound stretches. If the original planner did not make this layer, draw the plans again.
 Otherwise restore the measured files before comparing rain.

@@ -1,4 +1,5 @@
 """The task that compare_plans builds from a design folder, and its table."""
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -98,6 +99,86 @@ def test_a_stray_skip_file_cannot_change_a_measured_plan(tmp_path):
     (files / "no-rip.gpkg").write_bytes(b"from another drawing")
     with pytest.raises(ValueError, match="no-rip.gpkg"):
         c.task(path, "loam", 30, 60)
+
+
+@pytest.mark.parametrize("budget", [None, 3.5])
+def test_rain_comparison_uses_the_measured_site(tmp_path, budget, capsys):
+    def save(layer, geom, file):
+        if file.exists():
+            file.unlink()
+        gpd.GeoDataFrame(geometry=[geom], crs="EPSG:32633").to_file(file, layer=layer)
+
+    def fingerprint(g):
+        return hashlib.sha256(g.normalize().wkb).hexdigest()
+
+    p = dict(id="water", title="Water", ok=True, tree_spacing_m=5, passes_m=None)
+    site = folder(tmp_path, plans=[p], avoided=["Road"])
+    data = site / "data"
+    data.mkdir()
+    rows = site / "plans/water"
+    rows.mkdir(parents=True)
+    dem = site / "raster/work-dem.tif"
+    land, road = box(0, 0, 4, 4), box(0, 1, 1, 2)
+    save("boundary", land, data / "boundary.gpkg")
+    save("road", road, data / "avoid.gpkg")
+    save("rows", LineString([(2, 1), (2, 3)]), rows / "pattern.gpkg")
+    files = {"pattern.gpkg": c.sha(rows / "pattern.gpkg")}
+    m = dict(boundary_sha256=fingerprint(land), exclude_sha256=fingerprint(road),
+             sha256={"work-dem.tif": c.sha(dem)}, tree_spacing_m=5, file_sha256=files)
+    report = rows / "summary.json"
+    report.write_text(json.dumps(m))
+
+    def run():
+        return c.task(site, "loam", 30, 60, rip_budget_m=budget)[0]
+
+    old = run()  # The first planner stored the measurement but no file checks in plan.json.
+    assert "metrics" not in old["plans"][1]
+    save("road", box(1, 1, 2, 2), data / "avoid.gpkg")
+    with pytest.raises(ValueError, match="exclusions"):
+        run()
+    save("road", road.reverse(), data / "avoid.gpkg")
+    assert run() == old
+    p["file_sha256"] = {**files, "summary.json": c.sha(report)}
+    index = site / "result/plan.json"
+
+    def update():
+        index.write_text(json.dumps(dict(sketch=False, area_ha=100, avoided=["Road"], plans=[p])))
+
+    update()
+    assert run() == old
+    report.write_text(json.dumps(m) + " ")
+    with pytest.raises(ValueError, match="summary.json"):
+        run()
+    report.unlink()
+    with pytest.raises(ValueError, match="summary.json"):
+        run()
+    report.write_text(json.dumps(m))
+    p["tree_spacing_m"] = 6
+    update()
+    with pytest.raises(ValueError, match="tree spacing"):
+        run()
+    p["tree_spacing_m"] = 5
+    update()
+    save("boundary", box(0, 0, 4, 5), data / "boundary.gpkg")
+    with pytest.raises(ValueError, match="boundary"):
+        run()
+    save("boundary", land, data / "boundary.gpkg")
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK="NO"), rasterio.open(dem, "r+") as dst:
+        dst.write_mask(np.eye(4, dtype=bool))
+    assert c.sha(dem) == m["sha256"]["work-dem.tif"]
+    with pytest.raises(ValueError, match="external mask"):
+        run()
+    Path(str(dem) + ".msk").unlink()
+    assert run() == old
+    with rasterio.open(dem, "r+") as dst:
+        dst.write(np.ones((4, 4), dtype="float32"), 1)
+    with pytest.raises(ValueError, match="terrain"):
+        run()
+    del p["file_sha256"]
+    report.unlink()
+    update()
+    assert run() == old
+    assert "no plans/water/summary.json" in capsys.readouterr().err
 
 
 def test_sketch_is_refused(tmp_path):

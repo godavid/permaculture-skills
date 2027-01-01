@@ -29,7 +29,7 @@ import shapely
 
 import simulate
 from metrics import new_strips
-from plan import sha, title
+from plan import check_survey, read_file, sha, survey, title
 
 # Conductivity in cm/h, suction head in cm, effective porosity (Rawls et al. 1983, Table 2).
 SOILS = {
@@ -41,6 +41,31 @@ EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still 
 MAX_CELLS = 30_000
 
 
+def measured_files(folder, p, item):
+    """Check each file once, including reports that predate the planner's checksum list."""
+    files = folder / "plans" / p["id"]
+    checks = p.get("file_sha256", {})
+    if not isinstance(checks, dict):
+        raise ValueError(f"{files}: invalid file_sha256 in result/plan.json.")
+    report = files / "summary.json"
+    if "summary.json" in checks and (not report.is_file() or sha(report) != checks["summary.json"]):
+        raise ValueError(f"{report} differs from result/plan.json. Copy the run again.")
+    m = None
+    if report.is_file():
+        m = read_file(report)
+        if not isinstance(m, dict) or not isinstance(m.get("file_sha256"), dict):
+            raise ValueError(f"Invalid measurement in {report}.")
+    for key, name in (("rows", "pattern.gpkg"), ("passes", "passes.gpkg"), ("skip", "no-rip.gpkg")):
+        sources = [("result/plan.json", checks)] if "file_sha256" in p else []
+        if m is not None and key != "skip":
+            sources.append(("summary.json", m["file_sha256"]))
+        actual = sha(files / name) if sources and key in item else None
+        for label, expected in sources:
+            if (key in item) != (name in expected) or (key in item and actual != expected[name]):
+                raise ValueError(f"{files / name} differs from {label}. Copy the run again.")
+    return m
+
+
 def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None, fewest_rip_pieces=False):
     """The simulator's task for one design folder. Paths are relative to that folder."""
     plan = json.loads((folder / "result" / "plan.json").read_text(encoding="utf-8"))
@@ -48,7 +73,8 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
         raise ValueError("The folder holds only a sketch. Rain can only be compared on finished plans.")
     k, suction, porosity = SOILS[soil]
     with rasterio.open(folder / "raster" / "work-dem.tif") as dem:
-        cell = dem.res[0]
+        cell, crs = dem.res[0], dem.crs
+        external_mask = any(f.lower().endswith(".msk") for f in dem.files)
     merging = max(1, math.ceil(math.sqrt(plan["area_ha"] * 1e4 / cell ** 2 / MAX_CELLS)))
     terrain = {"dem": "raster/work-dem.tif", "boundary": "data/boundary.gpkg|boundary",
                "window_m": max(10.0, 2 * cell * merging), "merging": merging}
@@ -74,6 +100,7 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
     if rip_budget_m is not None:
         simulate.number(rip_budget_m, "rip_budget_m", .001)
     plans = [{"id": "untreated", "subsoiling": "none"}]
+    site = None
     for p in plan["plans"]:
         title(p["id"])
         files = f"plans/{p['id']}"
@@ -85,13 +112,18 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
             item["skip"] = f"{files}/no-rip.gpkg|do_not_rip_area"
         elif any(simulate.number(p.get(key, 0), key) > 0 for key in ("risk_share", "steep_m", "to_valley_m")):
             raise ValueError(f"{files}/no-rip.gpkg is missing for a plan with risky stretches. Copy the run again.")
-        if "file_sha256" in p:  # Older runs have no list of measured files.
-            checks = p["file_sha256"]
-            if not isinstance(checks, dict):
-                raise ValueError(f"{files}: invalid file_sha256 in result/plan.json.")
-            for key, name in (("rows", "pattern.gpkg"), ("passes", "passes.gpkg"), ("skip", "no-rip.gpkg")):
-                if (key in item) != (name in checks) or (key in item and sha(folder / files / name) != checks[name]):
-                    raise ValueError(f"{files}/{name} differs from result/plan.json. Copy the run again.")
+        m = measured_files(folder, p, item)
+        if m is not None:
+            if site is None:
+                if external_mask:
+                    raise ValueError("The design's work-dem.tif must not depend on an external mask.")
+                land = simulate.layer_name(str(folder / terrain["boundary"]), crs)
+                excluded = shapely.union_all([simulate.layer_name(str(folder / path), crs)
+                                              for path in terrain.get("exclude", [])])
+                site = survey(land, excluded, folder / terrain["dem"])
+            check_survey(m, site, item["tree_spacing_m"])
+        else:
+            print(f"Warning: no {files}/summary.json to verify the site against the older drawing.", file=sys.stderr)
         if rip_budget_m is not None:
             item["rip_budget_m"] = rip_budget_m
             if fewest_rip_pieces:

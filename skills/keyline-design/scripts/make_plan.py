@@ -638,7 +638,8 @@ def draw(project, a, family, rule, style):
             command += ["--pass-row-setback", a["row_setback_m"]]
     try:
         project.run("draw_variant", *command, allowed=(0, 2), config=config, log=f"plan-{name}")
-        s = json.loads((project.folder / f"plans/{name}/summary.json").read_text(encoding="utf-8"))
+        measurement = (project.folder / f"plans/{name}/summary.json").read_bytes()
+        s = json.loads(measurement.decode("utf-8"))
     except (SiteError, OSError):
         log = (project.folder / "logs" / f"plan-{name}.txt").read_text(encoding="utf-8").strip().splitlines()
         return dict(id=name, family=family, ok=False, skew_pct=skew if skew is not None else k.value(project.config, "guidelines.skew_pct"),
@@ -648,6 +649,7 @@ def draw(project, a, family, rule, style):
         water = water_check(project, f"plans/{name}")
     names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
     checks = {f: s["file_sha256"][f] for f in names}
+    checks["summary.json"] = hashlib.sha256(measurement).hexdigest()
     # Step 07 writes metrics.gpkg with the collect points that the map shows.
     for f in ["guidelines.gpkg", "metrics.gpkg"] + (["no-rip.gpkg"] if water["risk_share"] else []):
         checks[f] = hashlib.sha256((project.folder / "plans" / name / f).read_bytes()).hexdigest()

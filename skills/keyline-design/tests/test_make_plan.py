@@ -439,6 +439,8 @@ def test_whole_run(tmp_path):
     assert "Low points to check" in page and "A zero count does not rule out ponding." in page
     assert any(p.get("low_points") for p in s["plans"])
     for p in s["plans"]:
+        measured = (out / "plans" / p["id"] / "summary.json").read_bytes()
+        assert hashlib.sha256(measured).hexdigest() == p["file_sha256"]["summary.json"]
         name = p["family"] if p["ok"] else f"draft-{p['family']}"
         file = out / "result" / f"{name}-plan.gpkg"
         if not p["ok"]:
