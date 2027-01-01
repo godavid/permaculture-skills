@@ -481,7 +481,7 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
                 df = plow_strip(df, p[k], t.crs)
             else:
                 continuous(p[k].rsplit("|",1)[0])
-        if width_value and len(df):
+        if width_value and len(df) and "rip_budget_m" not in p:
             strip_zone = df.buffer(width_value/2, cap_style="flat", join_style="mitre")
             if not strip_zone.covered_by(t.boundary).all() or strip_zone.intersects(forbidden).any():
                 raise ValueError(f"The edge of the subsoiling leaves the area or touches a forbidden area: {k}")
@@ -492,12 +492,17 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
         parts = centre_pieces(parts, p["rip_budget_m"], p["id"])
     for row_id, g in parts:
         original_length += g.length
+        repair_fix = []
         if width_value is not None and strip_spacing != 0:
             g, repair_fix = strip_axis(g, width_value)
             if repair_fix:
-                if g.buffer(width_value/2, cap_style="flat", join_style="mitre").intersects(forbidden):
-                    raise ValueError("Local straightening of the strip touches an exclusion.")
                 straightening.extend(repair_fix)
+        if width_value is not None:
+            surface = g.buffer(width_value/2, cap_style="flat", join_style="mitre")
+            if repair_fix or "rip_budget_m" in p:
+                if not t.boundary.covers(surface) or surface.intersects(forbidden):
+                    raise ValueError(f"{row_id}: the fitted strip leaves the area or touches a forbidden area.")
+            surfaces.append(surface)
         l = chain(t, z, g) if strip_spacing == 0 else strip_profile(t, z, g, strip_spacing, width_value, half_spacing, rim)
         c = l[:, 0].astype(int)
         # The engine handles a short A-B-A return along one arc.
@@ -505,8 +510,6 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
             if seen[c].any():
                 raise ValueError(f"{row_id}: overlapping or returning subsoiling. Use a finer grid.")
             seen[c] = True
-        if width_value is not None:
-            surfaces.append(g.buffer(width_value/2, cap_style="flat", join_style="mitre"))
         strips.append(l)
     if surfaces:
         # The side offset measured to the machine does not protect the wider subsoiling.

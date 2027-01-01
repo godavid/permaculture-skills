@@ -770,6 +770,25 @@ class TerrainAndRuns(unittest.TestCase):
         with self.assertRaises(ValueError):
             inputs(dict(self.k, terrain=dict(self.k["terrain"], win=2)))
 
+    def test_rip_budget_checks_the_width_of_the_part_actually_ripped(self):
+        # The 0.4 m strip touches this exclusion only in the first two metres.
+        edge = box(500006, 5500012.65, 500008, 5500013)
+        with self.assertRaisesRegex(ValueError, "edge of the subsoiling"):
+            pattern(self.t, self.p, edge, width_value=.4)
+        limited = dict(self.p, rip_budget_m=8.)
+        _, _, _, m = pattern(self.t, limited, edge, width_value=.4)
+        self.assertAlmostEqual(m["subsoiling_m"], 8.)
+        with self.assertRaisesRegex(ValueError, "fitted strip"):
+            pattern(self.t, limited, box(500012, 5500012.65, 500014, 5500013), width_value=.4)
+        with self.assertRaisesRegex(ValueError, "crossing an exclusion"):
+            pattern(self.t, limited, box(500006, 5500012, 500008, 5500013), width_value=.4)
+        diagonal = self.layer_name("diagonal", LineString([(500004, 5500008), (500020, 5500016)]))
+        passes = dict(id="pass", subsoiling="row_spacing", passes=diagonal)
+        with self.assertRaisesRegex(ValueError, "edge of the subsoiling"):
+            pattern(self.t, passes, shapely.Polygon(), width_value=.4)
+        _, _, _, m = pattern(self.t, dict(passes, rip_budget_m=8.), shapely.Polygon(), width_value=.4)
+        self.assertAlmostEqual(m["subsoiling_m"], 8.)
+
     def test_rip_budget_requires_a_positive_length_and_treatment(self):
         base = self.k["plans"][0]
         inputs(dict(self.k, plans=[base, dict(self.p, rip_budget_m=.001)]))

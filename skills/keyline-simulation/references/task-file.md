@@ -103,6 +103,8 @@ Lines lie inside the boundary and cross no excluded area. With subsoiling, the f
 **Comparing the same length.** Give each treated plan the same `rip_budget_m`. The simulator first
 applies the `rips` layer and `skip` mask. It shares the length between all remaining pieces of rows
 and passes in proportion to their lengths. A piece keeps its middle, with equal cuts at both ends.
+The full original lines must still clear the boundary and exclusions. The strip width is checked
+where ripping actually remains, after fitting.
 The original drawing and tree positions stay the same. The original geometry report cannot
 certify the shortened treatment. A plan with `rip_budget_m` cannot be the baseline (first plan),
 supply `metrics` or be kept as the chosen plan. The run stops if there is too little eligible
