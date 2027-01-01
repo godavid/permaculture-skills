@@ -62,6 +62,11 @@ def test_gain_per_km_uses_the_simulated_rip_length():
     assert "inf%" not in text and "nan" not in text.lower()
     assert "| All skipped | 0.0 mm | +0.0 m³ |" in text
     assert "Slot alone" not in text
+    for length in (12.5, .001):
+        outcome["plans"] = [plan("untreated", 0, 1), plan("short", length, 2)]
+        text = c.table(outcome, {"short": "Short"}, "loam", 40, 60, rip_budget_m=length)
+        assert f"uses {length} m of ripping" in text
+        assert text.count(f"| {length} m |") == 2
 
 
 def test_controls_keep_soil_and_rain_fixed(tmp_path):
@@ -74,6 +79,19 @@ def test_controls_keep_soil_and_rain_fixed(tmp_path):
         assert controls["states"][name] == soil
         assert controls["states"][name + "-slot"] == dict(soil, multiplier=1)
         assert controls["states"][name + "-none"] == dict(soil, multiplier=1, cross_section_m2=0, conducts=False)
+
+
+def test_same_budget_for_rows_and_plans_with_passes(tmp_path):
+    path = folder(tmp_path)
+    original, _ = c.task(path, "loam", 40, 60, sensitivity=True)
+    limited, _ = c.task(path, "loam", 40, 60, sensitivity=True, rip_budget_m=42)
+    assert limited["plans"][0] == {"id": "untreated", "subsoiling": "none"}
+    for p in limited["plans"][1:]:
+        assert p.pop("rip_budget_m") == 42
+    assert limited == original
+    for bad in (True, 0, -1, .0001, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            c.task(path, "loam", 40, 60, rip_budget_m=bad)
 
 
 def test_gain_uses_matching_control_for_each_soil_and_effect():

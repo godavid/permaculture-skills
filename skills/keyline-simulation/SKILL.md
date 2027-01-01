@@ -39,6 +39,13 @@ This runs three times as many cases. It repeats both soil states with the slot a
 with both effects off. The last run should match untreated land. If the ranking changes with the slot alone,
 check infiltration in the field before using it to choose a layout.
 
+To test whether a plan gains more water just by ripping more ground, compare the same total length
+on each treated plan. For example, add `--rip-budget-m 500` and choose a new output folder.
+Choose a length that fits every plan after breaks and skips. Within each plan the model keeps the
+same fraction from the middle of every eligible stretch. Tree positions stay fixed. Short fragments
+are for comparison only and cannot be selected for verification. The same length can still take
+different amounts of work in the field.
+
 Report any change of sign and any difference with both effects off. When `rain.md` lists new flow
 along a ripped strip, identify the plan and soil state and ask where that water goes. A smaller peak
 at the field outlet does not settle whether the receiving ground can take the flow.
