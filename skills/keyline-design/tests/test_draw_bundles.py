@@ -541,8 +541,8 @@ def test_between_samples_keeps_both_ends_of_each_gap_in_order():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("location, extra_turn", [(.5, False), (1.2, False), (1.85, True)])
-def test_first_obstacle_decides_whether_a_foreign_conflict_needs_a_turn(project, reverse, location, extra_turn):
+@pytest.mark.parametrize("location, extra_turn", [(-.5, False), (.5, True), (1.2, True), (1.85, True)])
+def test_exclusion_between_bundles_needs_a_turn_even_inside_clearance(project, reverse, location, extra_turn):
     p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
     P = draw_bundles.parameters(p.cfg)
     line = k.level_geom(LineString([(-200, 250), (200, 250)]))
@@ -570,6 +570,24 @@ def test_first_obstacle_decides_whether_a_foreign_conflict_needs_a_turn(project,
         assert plain.length - row.length == pytest.approx(P.turn_area, abs=P.step)
     else:
         assert (row, turns) == (plain, original)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_foreign_row_across_a_ditch_cannot_supply_turning_space(project, reverse):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    x, y = k.level_geom(LineString([(0, 250), (1, 250)])).coords[0]
+    ditch = box(x, y-40, x+1., y+40)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(ditch)
+    foreign = draw_bundles.Status(6.)
+    foreign.add_to([LineString([(x+5.5, y-25), (x+5.5, y+25)])], [])
+    # On the left bank the nearest free station is 1.5 m before the ditch.
+    line = LineString([(x-161.5, y), (x+.5, y)])
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [shapely.reverse(line) if reverse else line],
+                                                [foreign, draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 2
+    assert rows[0].distance(ditch) >= P.turn_area
 
 
 @pytest.mark.parametrize("occupied_station", [False, True])

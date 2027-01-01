@@ -391,18 +391,21 @@ class Status:
             output[idx[0]] = True
         return output
 
-    def conflict_detail(self, points):
-        """Like `conflict`, but two masks: (too close to a placed row, in a headland)."""
-        row_line = np.zeros(len(points), dtype=bool)
-        main = np.zeros(len(points), dtype=bool)
+    def end_obstacle(self, approach, workable):
+        """Only an accessible neighbouring row can supply the space to turn."""
         tree_index, f_tree_index = self.trees()
+        if f_tree_index is not None and f_tree_index.query(approach, predicate="intersects").size:
+            return "turn"
         if tree_index is not None:
-            idx, d = tree_index.query_nearest(points, max_distance=self.tight, return_distance=True)
-            row_line[idx[0][d < self.tight]] = True
-        if f_tree_index is not None:
-            idx = f_tree_index.query(points, predicate="intersects")
-            main[idx[0]] = True
-        return row_line, main
+            idx, d = tree_index.query_nearest(approach, max_distance=self.tight, return_distance=True)
+            for j in idx[d < self.tight]:
+                if not self.foreign:
+                    return "turn"
+                # Clearance still applies across a ditch, but that space is not available.
+                link = shapely.shortest_line(approach, tree_index.geometries[j])
+                if link.length == 0 or workable.covers(link):
+                    return "foreign"
+        return None
 
 
 def gap_gradient_min(ds, P):
@@ -588,19 +591,8 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
     points = shapely.points(p)
     collision = np.zeros(len(p), dtype=bool)
     idx = np.nonzero(is_inside)[0]
-    if P.l1:
-        # why a point beyond the run end stops it: a row of another bundle (no headland) or a headland
-        collision_id = np.zeros(len(p), dtype=bool)
-        collision_fs = np.zeros(len(p), dtype=bool)
-        for a in states:
-            r_, f_ = a.conflict_detail(points[idx])
-            collision[idx] |= r_ | f_
-            if a.foreign:
-                collision_id[idx] |= r_
-            collision_fs[idx] |= f_
-    else:
-        for a in states:
-            collision[idx] |= a.conflict(points[idx])
+    for a in states:
+        collision[idx] |= a.conflict(points[idx])
     n_s = len(s)
 
     def end_turn(i, last_free):
@@ -613,17 +605,18 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
         # Only the approach up to the first field edge can affect this end.
         approach = substring(v, s[last_free], s[i])
         if is_inside[i] and ctx.workable.covers(approach):
-            return not (collision_id[i] and not collision_fs[i])
-        outside = shapely.get_coordinates(approach.difference(ctx.workable))
-        if len(outside):
-            first = shapely.line_locate_point(approach, shapely.points(outside)).min()
-            approach = substring(approach, 0., float(first))
+            approach = points[i]
+        else:
+            outside = shapely.get_coordinates(approach.difference(ctx.workable))
+            if len(outside):
+                first = shapely.line_locate_point(approach, shapely.points(outside)).min()
+                approach = substring(approach, 0., float(first))
         foreign = False
         for state in states:
-            row, headland = state.conflict_detail([approach])
-            if headland[0] or (row[0] and not state.foreign):
+            obstacle = state.end_obstacle(approach, ctx.workable)
+            if obstacle == "turn":
                 return True
-            foreign |= bool(row[0])
+            foreign |= obstacle == "foreign"
         return not foreign
 
     mark_it("conflict", int((is_inside & collision).sum()))
