@@ -22,7 +22,9 @@ def drawing(tmp_path):
     summary = dict(name="Test", answers={"use": "silvopasture"})
     plan = dict(id="water", family="water", title="Water", ok=True, tree_spacing_m=4)
     row = k.level_geom(LineString([(0, 250), (20, 250)]))
-    k.write_gpkg(source / "pattern.gpkg", "rows", [{"id": "A", "rip_length_m": 20.}], [row], k.LEVEL_CRS)
+    kind, fields = k.SCHEMA["pattern"]["rows"]
+    k.write_gpkg(source / "pattern.gpkg", "rows", [{"id": "A", "rip_length_m": 20.}], [row], k.LEVEL_CRS,
+                 schema=(kind, {**fields, "rip_length_m": "float"}))
     k.write_gpkg(source / "pattern.gpkg", "row_ends", [{"row_id": "A"}], [row.interpolate(0)], k.LEVEL_CRS)
     k.write_gpkg(source / "no-rip.gpkg", "do_not_rip", [{"id": "1"}], [row], k.LEVEL_CRS)
     points = gpd.GeoDataFrame({"line_id": ["A", "A"], "seq_no": [1, 2], "chainage_m": [0., 20.],
@@ -39,7 +41,7 @@ def drawing(tmp_path):
                                     {"stakes_ok": True, "stakes_error": "check failed"}, {"stakes_ok": 1}])
 def test_unchecked_stakes_stay_in_working_folder(drawing, status):
     project, summary, plan, result = drawing
-    files = plan_report.exports(project, summary, {**plan, **status}, result)
+    files = plan_report.exports(project, summary, {**plan, **status}, result, project.folder / "plans/water")
     assert (project.folder / "plans/water/stakeout-stake_points.csv").is_file()
     assert "water-stakes.csv" not in files and not (result / "water-stakes.csv").exists()
     assert "stake_points" not in k.gpkg_layers(result / "water-plan.gpkg")
@@ -49,14 +51,14 @@ def test_unchecked_stakes_stay_in_working_folder(drawing, status):
 def test_no_fallback_to_working_stakes(drawing):
     project, summary, plan, result = drawing
     project.checked_stakes.clear()
-    plan_report.exports(project, summary, dict(plan, stakes_ok=True), result)
+    plan_report.exports(project, summary, dict(plan, stakes_ok=True), result, project.folder / "plans/water")
     assert not (result / "water-stakes.csv").exists()
     assert "stake_points" not in k.gpkg_layers(result / "water-plan.gpkg")
 
 
 def test_draft_keeps_labelled_lines_without_field_coordinates(drawing):
     project, summary, plan, result = drawing
-    files = plan_report.exports(project, summary, dict(plan, ok=False, stakes_ok=True), result)
+    files = plan_report.exports(project, summary, dict(plan, ok=False, stakes_ok=True), result, project.folder / "plans/water")
     assert not any(f.endswith(".csv") for f in files) and not list(result.glob("*.csv"))
     assert set(k.gpkg_layers(result / "draft-water-plan.gpkg")) == {"rows", "do_not_rip"}
     for extension, item in (("kml", "Placemark"), ("gpx", "trk")):
@@ -71,7 +73,7 @@ def test_issue_the_checked_pair_even_if_working_files_change(drawing):
     table, points = project.checked_stakes["water"]
     (project.folder / "plans/water/stakeout-stake_points.csv").write_bytes(b"changed")
     (project.folder / "plans/water/stakeout.gpkg").unlink()
-    files = plan_report.exports(project, summary, dict(plan, stakes_ok=True), result)
+    files = plan_report.exports(project, summary, dict(plan, stakes_ok=True), result, project.folder / "plans/water")
     assert "water-stakes.csv" in files and (result / "water-stakes.csv").read_bytes() == table
     path = result / "water-plan.gpkg"
     issued = k.read_gpkg(path, "stake_points")

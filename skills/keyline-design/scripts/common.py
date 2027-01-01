@@ -2908,6 +2908,19 @@ def percent(v, notes_map=2):
     return s if s == "–" else s + "%"
 
 
+def update_layer_hash(h, name, df):
+    """Add the same fields and geometry for a layer on disk or a retained frame."""
+    h.update(f"\x00{name}\x00".encode())
+    geom = df.geometry if hasattr(df, "geometry") and "geometry" in df else None
+    for c in sorted(c for c in df.columns if c != "geometry"):
+        h.update(f"\x01{c}\x01".encode())
+        h.update(json.dumps([_json_ready(x) for x in df[c].tolist()], ensure_ascii=False,
+                            default=str).encode())
+    if geom is not None:
+        for g in geom:
+            h.update(b"\x02" + (shapely.to_wkb(g) if g is not None else b""))
+
+
 def file_hash(route):
     """SHA-256 of the content of an input.
 
@@ -2930,17 +2943,7 @@ def file_hash(route):
             return None
         layers = [layer_name]
     for r in layers:
-        df = pyogrio.read_dataframe(f, layer=r)
-        h.update(f"\x00{r}\x00".encode())
-        geom = df.geometry if hasattr(df, "geometry") and "geometry" in df else None
-        column_names = sorted(c for c in df.columns if c != "geometry")
-        for c in column_names:
-            h.update(f"\x01{c}\x01".encode())
-            h.update(json.dumps([_json_ready(x) for x in df[c].tolist()], ensure_ascii=False,
-                                default=str).encode())
-        if geom is not None:
-            for g in geom:
-                h.update(b"\x02" + (shapely.to_wkb(g) if g is not None else b""))
+        update_layer_hash(h, r, pyogrio.read_dataframe(f, layer=r))
     return h.hexdigest()
 
 

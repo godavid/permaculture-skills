@@ -54,15 +54,14 @@ def path_data(geometries, ox, oy):
     return "".join(parts)
 
 
-def exports(project, summary, plan, folder):
+def exports(project, summary, plan, folder, source):
     """KML and GPX in longitude/latitude for phones and GPS, GeoPackage in the site's own projection."""
-    source = project.folder / "plans" / plan["id"]
-    rows = project.layer(f"plans/{plan['id']}/pattern.gpkg", "rows").sort_values("id")
+    rows = project.layer(source / "pattern.gpkg", "rows").sort_values("id")
     draft = "" if plan["ok"] else "DRAFT "
     note = ("Draft. Do not mark out. " if draft else "") + "Check levels on site before ripping, digging or planting."
     name = plan["family"] if plan["ok"] else f"draft-{plan['family']}"
     label = f"{draft}{summary['name']} – {plan['title']}"
-    red = project.layer(f"plans/{plan['id']}/no-rip.gpkg", "do_not_rip")
+    red = project.layer(source / "no-rip.gpkg", "do_not_rip")
     lines = [(title, css, [(f"{x:.7f}", f"{y:.7f}") for x, y in shapely.get_coordinates(r.geometry)])
              for frame, title_of, css in ((rows, "{}Row {}", "row"), (red, "{}DO NOT RIP {}", "red"))
              for r in frame.to_crs(4326).itertuples() for title in [title_of.format(draft, r.id)]]
@@ -127,7 +126,7 @@ def nice(length):
     return max(b * base for b in (1, 2, 5) if b * base <= length)
 
 
-def write(project, summary):
+def write(project, summary, drawings):
     folder = project.folder / "result"
     folder.mkdir()
     land = shapely.union_all(project.layer("data/boundary.gpkg", "boundary").geometry.values)
@@ -149,9 +148,9 @@ def write(project, summary):
            layer("ridge", "base/landform.gpkg", "ridge_lines", near=True),
            layer("valley", "base/landform.gpkg", "valley_main_lines", near=True)]
     for p in summary["plans"]:
-        source = f"plans/{p['id']}"
+        source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
-        p["files"] = exports(project, summary, p, folder)
+        p["files"] = exports(project, summary, p, folder, source)
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")

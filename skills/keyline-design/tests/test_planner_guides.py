@@ -67,7 +67,7 @@ def test_unselected_keypoints_only_appear_in_a_sketch(tmp_path, monkeypatch, ske
     project.layer = lambda file, name: layers.get(name, gpd.GeoDataFrame(geometry=[]))
     monkeypatch.setattr(m.plan_report, "hillshade", lambda file, bounds: ("", bounds))
     monkeypatch.setattr(m.plan_report, "page", lambda summary, svg, w, h: svg)
-    m.plan_report.write(project, dict(sketch=sketch, plans=[]))
+    m.plan_report.write(project, dict(sketch=sketch, plans=[]), tmp_path)
     svg = (tmp_path / "result/map.html").read_text(encoding="utf-8")
     assert ("V1-A1" in svg) is sketch
 
@@ -101,9 +101,10 @@ def test_a_written_csv_is_not_proof_of_a_successful_check(tmp_path):
     assert plan["ok"] and not plan.get("stakes_ok")
 
 
-@pytest.mark.parametrize("change", ["layer", "table", "points", "report", None])
-def test_issue_the_checked_stakes_only(tmp_path, change):
+@pytest.mark.parametrize("change", ["layer", "table", "points", "report", "crs", "replaced", None])
+def test_issue_the_checked_stakes_only(tmp_path, change, monkeypatch):
     project = m.Project(tmp_path)
+    project.set("project.crs", "EPSG:32633")
     folder = tmp_path / "plans" / "water"
     (folder / "report").mkdir(parents=True)
     (tmp_path / "config").mkdir()
@@ -123,6 +124,12 @@ def test_issue_the_checked_stakes_only(tmp_path, change):
     elif change == "points":
         data.geometry = [Point(1, 4)]
         data.to_file(points, layer="stake_points", driver="GPKG")
+    elif change == "crs":
+        data.set_crs("EPSG:32632", allow_override=True).to_file(points, layer="stake_points", driver="GPKG")
+    elif change == "replaced":
+        # Different from the file still on disk. Only the retained data may be checked.
+        wrong = data.set_geometry([Point(1, 4)], crs=data.crs)
+        monkeypatch.setattr(m.pyogrio, "read_dataframe", lambda *args, **kw: wrong)
     project.run = lambda *args, **kwargs: 0
     plan = dict(id="water", ok=True, spacing_m=20, style="", rule=m.CUT_FOR_WATER)
     m.stakes(project, {"width": 5}, plan)
@@ -136,3 +143,21 @@ def test_issue_the_checked_stakes_only(tmp_path, change):
         points.unlink()
         checked_csv, checked_points = project.checked_stakes["water"]
         assert checked_csv == original and checked_points.geometry.iloc[0] == Point(1, 2)
+
+
+@pytest.mark.parametrize("name", ["pattern.gpkg", "passes.gpkg", "no-rip.gpkg"])
+def test_export_uses_checked_copy_or_stops(tmp_path, name):
+    source = tmp_path / "plans"
+    path = source / "water" / name
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"checked")
+    plan = dict(id="water", file_sha256={name: m.hashlib.sha256(b"checked").hexdigest()})
+    out = tmp_path / "checked"
+    m.copy_drawing(source, plan, out)
+    path.write_bytes(b"different")
+    assert (out / "water" / name).read_bytes() == b"checked"
+    with pytest.raises(m.SiteError, match="changed after measurement"):
+        m.copy_drawing(source, plan, tmp_path / "changed")
+    path.unlink()
+    with pytest.raises(m.SiteError, match="Cannot copy"):
+        m.copy_drawing(source, plan, tmp_path / "missing")

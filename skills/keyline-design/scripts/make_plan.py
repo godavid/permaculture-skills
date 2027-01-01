@@ -22,6 +22,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 
@@ -491,8 +492,12 @@ def draw(project, a, family, rule, style):
     with project.gdal:
         rows = project.layer(f"plans/{name}/pattern.gpkg", "rows")
         water = water_check(project, f"plans/{name}")
+    names = ["pattern.gpkg"] + (["passes.gpkg"] if s["passes"] else [])
+    checks = {f: s["file_sha256"][f] for f in names}
+    if water["risk_share"]:
+        checks["no-rip.gpkg"] = hashlib.sha256((project.folder / "plans" / name / "no-rip.gpkg").read_bytes()).hexdigest()
     return dict(id=name, family=family, style=style, rule=rule, title=FAMILIES[family][0], about=FAMILIES[family][1], ok=bool(s["geometry_ok"]),
-                config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"],
+                config=config, rows=s["row_count"], length_m=s["row_length_m"], trees=s["tree_count"], file_sha256=checks,
                 spacing_m=spacing, tree_spacing_m=a["trees"], longest_m=float(rows.length.max()),
                 median_m=float(rows.length.median()), min_radius_m=min_radius(s["curve"]),
                 clearance_m=s["min_side_offset_m"], covered=s["coverage_share"]["row_strip_ratio"],
@@ -771,11 +776,28 @@ def make(site_file, out, workers, terrain_source="auto"):
                    reasons=project.reasons, plans=plans, recommended=choice, recommendation=text)
     (out / NOTE).write_text("# Choices and reasons\n\n" + "\n".join(f"- {r}" for r in project.reasons) + "\n",
                             encoding="utf-8")
-    plan_report.write(project, summary)
+    with tempfile.TemporaryDirectory(dir=out) as snapshot:
+        for plan in plans:
+            copy_drawing(project.folder / "plans", plan, Path(snapshot).resolve())
+        plan_report.write(project, summary, Path(snapshot).resolve())
     return summary
 
 
-def verify_stakes(folder):
+def copy_drawing(source, plan, destination):
+    """Check the very copies used for all exports, including the tree coordinates and the map."""
+    folder = destination / plan["id"]
+    folder.mkdir(parents=True)
+    for name, digest in plan["file_sha256"].items():
+        path = folder / name
+        try:
+            shutil.copyfile(source / plan["id"] / name, path)
+        except OSError as error:
+            raise SiteError(f"Cannot copy {plan['id']}/{name} for export: {error}") from error
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SiteError(f"{plan['id']}/{name} changed after measurement. Run the design again before exporting.")
+
+
+def verify_stakes(folder, cfg):
     """Keep the checked data for export. Working files can change while other plans run."""
     try:
         report = json.loads((folder / "report/09-stakeout.json").read_text(encoding="utf-8"))
@@ -783,9 +805,12 @@ def verify_stakes(folder):
         csv = (folder / "stakeout-stake_points.csv").read_bytes()
         gpkg = folder / "stakeout.gpkg"
         points = pyogrio.read_dataframe(gpkg, layer="stake_points")
+        digest = hashlib.sha256()
+        k.update_layer_hash(digest, "stake_points", points)
         if (report["code"] == 0 and not report["guidelines_only"] and report["summary"]["stake_count"] == len(points) > 0
                 and expected["csv"] == hashlib.sha256(csv).hexdigest()
-                and expected["stake_points"] and expected["stake_points"] == k.file_hash(f"{gpkg}|stake_points")):
+                and k.crs_error(cfg, points.crs, "stake_points") is None
+                and expected["stake_points"] == digest.hexdigest()):
             return csv, points
     except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
         raise SiteError("The stake-out files are incomplete or unreadable.") from error
@@ -801,7 +826,7 @@ def stakes(project, a, plan):
         # stake_out only trusts terrain that was prepared for this very output folder.
         project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
         project.run("stake_out", config=config, log=f"stakes-{plan['id']}")
-        csv, points = verify_stakes(project.folder / "plans" / plan["id"])
+        csv, points = verify_stakes(project.folder / "plans" / plan["id"], project.config)
         project.checked_stakes[plan["id"]] = (csv, points)
         plan["stake_count"] = len(points)
         plan["stakes_ok"] = True
