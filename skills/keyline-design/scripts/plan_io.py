@@ -17,8 +17,8 @@ of one plan: after a redraw, or in another plan, the same number can be another 
 `fingerprint` says which drawing the numbers belong to.
 
 Exit codes: 0 done; 1 the folder cannot be read (no `result/plan.json`, an unknown plan, unreadable
-files); 2 there is no plan to use (a sketch-only folder, no recommended plan and none named, or a
-failed plan without `--draft`).
+files) or the output cannot be written; 2 there is no plan to use (a sketch-only
+folder, no recommended plan and none named, or a failed plan without `--draft`).
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ import argparse
 import csv
 from functools import cached_property
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -40,10 +42,12 @@ import common
 ROW_FIELDS = ["row_no", "id", "block_id", "mode", "k", "length_m", "geometry"]
 TREE_FIELDS = ["row_no", "row", "tree", "x", "y", "lon", "lat"]
 UNREADABLE = (OSError, ValueError, RuntimeError, KeyError)   # pyogrio raises RuntimeError subclasses
+MISSHAPEN = (*UNREADABLE, TypeError, AttributeError)         # also readable files that lack a field or a column
 
 
 class PlanError(Exception):
-    """The plan cannot be used. `code` is the exit code: 1 unreadable input, 2 no usable plan."""
+    """The tool cannot do its work. `code` is the exit code: 1 unreadable input or unwritable output,
+    2 no usable plan."""
 
     def __init__(self, message, code):
         super().__init__(message)
@@ -58,6 +62,45 @@ def parser(description):
     ap.add_argument("--draft", action="store_true", help="also accept a plan that failed its checks, marked DRAFT")
     ap.add_argument("--out", metavar="DIR", help="folder for the output (default: <folder>/result)")
     return ap
+
+
+def csv_text(rows):
+    """The rows (lists of values, the header first) as the text of a CSV file."""
+    f = io.StringIO(newline="")
+    csv.writer(f).writerows(rows)
+    return f.getvalue()
+
+
+def write_files(out, files):
+    """Write the files of one run: all of them or none.
+
+    Input: out (folder, made when it is missing), files ({file name: text}). The texts are written
+    beside their targets first; then they take their places. When one of them cannot (a table that is
+    open in a spreadsheet, for example), the earlier files are put back. Raises PlanError with code 1.
+    """
+    out = Path(out)
+    parts = {out / name: out / f".{name}.part" for name in files}
+    replaced = {}
+    try:
+        contents = [text.encode("utf-8") for text in files.values()]
+        out.mkdir(parents=True, exist_ok=True)
+        for part, content in zip(parts.values(), contents):
+            part.write_bytes(content)
+        for target, part in parts.items():
+            earlier = target.read_bytes() if target.exists() else None
+            os.replace(part, target)
+            replaced[target] = earlier
+    except (OSError, UnicodeEncodeError) as error:
+        for target, earlier in replaced.items():
+            if earlier is None:
+                target.unlink()
+            else:
+                target.write_bytes(earlier)
+        raise PlanError(f"The output cannot be written to {out}: {error}", 1) from None
+    finally:
+        for part in parts.values():
+            if part.exists():
+                part.unlink()
 
 
 class Plan:
@@ -99,8 +142,10 @@ class Plan:
         """The plan's configuration, as `common.load_config` gives it."""
         try:
             return common.load_config(self.folder / self.info["config"])
-        except SystemExit:    # load_config has printed what is wrong
-            raise PlanError(f"The configuration of the plan cannot be read: {self.info['config']}.", 1) from None
+        except (SystemExit, *MISSHAPEN) as error:    # before a SystemExit load_config has printed what is wrong
+            reason = "" if isinstance(error, SystemExit) else f" ({error!r})"
+            raise PlanError(f"The configuration of the plan cannot be read: {self.info.get('config')}{reason}.",
+                            1) from None
 
     @cached_property
     def boundary(self):
@@ -158,12 +203,14 @@ def load(folder, plan=None, draft=False) -> Plan:
         raise PlanError(f"No finished plan here: {file} does not exist. Give the --out folder of make_plan.", 1)
     try:
         summary = json.loads(file.read_text(encoding="utf-8"))
-    except UNREADABLE as error:
-        raise PlanError(f"{file} cannot be read: {error}", 1) from None
-    if summary["sketch"]:
+        sketch, plans, recommended = summary["sketch"], summary["plans"], summary["recommended"]
+        for p in plans:
+            p["id"], p["family"], p["ok"]
+    except MISSHAPEN as error:
+        raise PlanError(f"{file} cannot be read as the summary of a make_plan run: {error!r}", 1) from None
+    if sketch:
         raise PlanError("This folder holds a sketch, not a plan: the terrain data were too coarse to place rows.", 2)
-    plans = summary["plans"]
-    wanted = plan or summary["recommended"]
+    wanted = plan or recommended
     if not wanted:
         raise PlanError("No plan is recommended here. Name one with --plan: "
                         + ", ".join(p["id"] for p in plans) + ".", 2)
@@ -175,8 +222,8 @@ def load(folder, plan=None, draft=False) -> Plan:
                         "a draft is not for marking out.", 2)
     try:
         return Plan(folder, summary, info)
-    except UNREADABLE as error:
-        raise PlanError(f'The rows of the plan "{info["id"]}" cannot be read: {error}', 1) from None
+    except MISSHAPEN as error:
+        raise PlanError(f'The rows of the plan "{info["id"]}" cannot be read: {error!r}', 1) from None
 
 
 def main(argv=None):
@@ -184,18 +231,14 @@ def main(argv=None):
     try:
         plan = load(a.folder, a.plan, a.draft)
         trees = plan.trees().row_no.value_counts()
+        table = [(r.row_no, r.id, r.block_id, int(r.k), f"{r.geometry.length:.2f}", int(trees.get(r.row_no, 0)))
+                 for r in plan.rows.itertuples()]
+        target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-row-numbers.csv"
+        write_files(target.parent, {target.name: csv_text([["row_no", "row", "bundle", "k", "length_m", "trees"],
+                                                           *table])})
     except PlanError as error:
         print(f"Error: {error}", file=sys.stderr)
         return error.code
-    table = [(r.row_no, r.id, r.block_id, int(r.k), f"{r.geometry.length:.2f}", int(trees.get(r.row_no, 0)))
-             for r in plan.rows.itertuples()]
-    out = Path(a.out) if a.out else plan.folder / "result"
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"{plan.name}-row-numbers.csv"
-    with open(target, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["row_no", "row", "bundle", "k", "length_m", "trees"])
-        writer.writerows(table)
     print(f"{plan.label} (drawing {plan.fingerprint})")
     print(f"{'no':>4}  {'row':<14} {'bundle':<8} {'k':>3} {'length m':>9} {'trees':>6}")
     for no, row, bundle, k, length, count in table:

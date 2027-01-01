@@ -231,3 +231,30 @@ def test_help_says_what_the_tool_does_not_judge(capsys):
         assign_species.main(["--help"])
     assert stop.value.code == 0
     assert NOT_JUDGED in " ".join(capsys.readouterr().out.split())
+
+
+def test_empty_template_name_is_refused(project, capsys):
+    folder = three_rows(project)
+    assert assign_species.main([str(folder), "--template", ""]) == 1
+    assert capsys.readouterr().err.startswith("Error: ")
+
+
+def test_very_long_row_number_is_refused(project, capsys):
+    folder = three_rows(project)
+    assert "is not a row number" in refused(folder, assignment(folder, rows={"9" * 5000: ["QR"]}), capsys)
+
+
+def test_text_that_cannot_be_written_leaves_no_file(project, capsys):
+    folder = three_rows(project)
+    content = assignment(folder, species={**SPECIES, "QR": {"name": "Quercus \ud800"}})
+    assert "cannot be written" in refused(folder, content, capsys)
+
+
+def test_the_two_files_always_belong_together(project, capsys):
+    folder = three_rows(project)
+    assert run(folder, assignment(folder)) == 0
+    listing = folder / "result" / "long-planting-list.csv"
+    listing.unlink()
+    listing.mkdir()      # stands for a list that is open and locked in a spreadsheet
+    assert "cannot be written" in refused(folder, assignment(folder, rows={"1-3": ["SD"]}), capsys)
+    assert "SD" not in (folder / "result" / "long-species.csv").read_text(encoding="utf-8")

@@ -190,3 +190,39 @@ def test_main_out_and_exit_codes(project, capsys, tmp_path):
     assert "DRAFT" in capsys.readouterr().out
     a = plan_io.parser("A field tool.").parse_args(["somewhere"])
     assert (a.folder, a.plan, a.draft, a.out) == ("somewhere", None, False, None)
+
+
+@pytest.mark.parametrize("content", ["[]", "{}", '{"sketch": false, "recommended": "long", "plans": [{"id": "long"}]}'])
+def test_summary_of_another_shape_is_code_1(project, capsys, content):
+    folder = finished_plan(project("a"), [line(100)])
+    (folder / "result" / "plan.json").write_text(content, encoding="utf-8")
+    assert plan_io.main([str(folder)]) == 1
+    assert "plan.json" in capsys.readouterr().err
+
+
+def test_configuration_that_is_no_text_is_code_1(project):
+    folder = finished_plan(project("a"), [line(100)])
+    (folder / "config" / "long.toml").write_bytes(b"\xff\xfe")
+    with pytest.raises(plan_io.PlanError) as error:
+        plan_io.load(folder).config
+    assert error.value.code == 1 and "long.toml" in str(error.value)
+
+
+def test_files_are_written_together_or_not_at_all(tmp_path):
+    plan_io.write_files(tmp_path / "out", {"a.csv": "one", "b.csv": "two"})
+    (tmp_path / "out" / "b.csv").unlink()
+    (tmp_path / "out" / "b.csv").mkdir()      # the second target cannot be replaced
+    for files_of_run in ({"a.csv": "new", "b.csv": "new"}, {"c.csv": "new", "b.csv": "new"}, {"a.csv": "\ud800"}):
+        with pytest.raises(plan_io.PlanError) as error:
+            plan_io.write_files(tmp_path / "out", files_of_run)
+        assert error.value.code == 1 and "cannot be written" in str(error.value)
+        assert sorted(f.name for f in (tmp_path / "out").iterdir()) == ["a.csv", "b.csv"]
+        assert (tmp_path / "out" / "a.csv").read_text(encoding="utf-8") == "one"
+
+
+def test_output_that_cannot_be_written_is_code_1(project, capsys):
+    folder = finished_plan(project("a"), [line(100)])
+    (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
+    assert plan_io.main([str(folder), "--out", str(folder / "taken")]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("Error: ") and "cannot be written" in error and "taken" in error

@@ -20,12 +20,13 @@ Safety. A plan that failed its checks is refused unless `--draft`; then every na
 DRAFT. A plough pass never runs through a do-not-rip stretch: everything within 0.5 m of one is cut
 out and each remaining piece is its own line (`PASS012A`, `PASS012B`). Rows are planting lines and
 stay whole, but the length of each row inside a stretch is printed and recorded; `--cut-rows` cuts
-the rows like the passes.
+the rows like the passes. In a subsoiling plan the rows themselves are ripped: they are always cut.
 
 Not tested on a real display. The files follow the published ISOXML schema and open-source
 readers; `references/guidance-export.md` says what is sourced and what is our choice.
 
-Exit codes: 0 written; 1 the input cannot be read; 2 refused (no usable plan, a failed plan
+Exit codes: 0 written; 1 the input cannot be read or the output cannot be written (an earlier export
+stays as it was); 2 refused (no usable plan, a failed plan
 without `--draft`, or no row left to export).
 """
 from __future__ import annotations
@@ -177,8 +178,25 @@ def write_lines(path, lines):
                     source=[x["source"] for x in lines])
 
 
+def take_place(new, target):
+    """Put the folder `new` in the place of `target`: no line of an earlier drawing stays there, and
+    when it cannot be done, the earlier folder stays whole."""
+    old = target.with_name(f".{target.name}.old")
+    shutil.rmtree(old, ignore_errors=True)
+    if target.exists():
+        target.rename(old)
+    try:
+        new.rename(target)
+    except OSError:
+        if old.exists():
+            old.rename(target)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def readme(plan, version, sets, flagged, dropped, cut_rows, move):
     rows, passes, stretches = sets
+    ripped_rows = plan.use == "subsoiling"
     text = [
         f"{plan.label}: guidance lines for a tractor (drawing {plan.fingerprint})",
         "",
@@ -191,7 +209,8 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
                  "by these lines.", ""]
     text += [
         "Files",
-        f"  rows/TASKDATA/TASKDATA.XML      {len(rows)} tree rows, ISOXML version {version}",
+        f"  rows/TASKDATA/TASKDATA.XML      {len(rows)} {'ripped' if ripped_rows else 'tree'} rows, "
+        f"ISOXML version {version}",
     ]
     if passes:
         text.append(f"  passes/TASKDATA/TASKDATA.XML    {len(passes)} plough passes, ISOXML version {version}")
@@ -203,7 +222,8 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
         "",
         "Loading",
         "  1. Copy the TASKDATA folder of ONE set (rows or passes) to the top level of a USB stick, unzipped, and",
-        "     import it on the display. Rows and passes are separate sets so that nobody rips along a planting line.",
+        "     import it on the display. Rows and passes are separate sets"
+        + ("." if ripped_rows else " so that nobody rips along a planting line."),
         "  2. Select every line by its name and drive on the line itself (track 0). The file asks the display not",
         "     to make parallel copies and not to lengthen the lines. A display may ignore that: never follow a copy.",
         "  3. Before planting, drive to one surveyed point of the boundary and compare. A datum offset moves all",
@@ -225,7 +245,9 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
     else:
         text += [f"  Plough passes are cut {CLEARANCE_M} m before every do-not-rip stretch. The stretches are in "
                  "shapefile/do_not_rip.*."]
-        if cut_rows:
+        if ripped_rows:
+            text.append("  This is a subsoiling plan: its rows are ripped lines, and they are cut in the same way.")
+        elif cut_rows:
             text.append("  The rows are cut in the same way (--cut-rows).")
         else:
             text.append("  Rows are planting lines and are exported whole. Do not rip along a row inside a stretch.")
@@ -258,7 +280,8 @@ def main(argv=None):
     ap.add_argument("--isoxml-version", type=int, choices=(4, 3), default=4,
                     help="4 (default): one guidance pattern per line; 3: bare lines, for older displays")
     ap.add_argument("--cut-rows", action="store_true",
-                    help="cut the rows at the do-not-rip stretches too (default: only the plough passes)")
+                    help="cut the rows at the do-not-rip stretches too (default: only the plough passes; "
+                         "the rows of a subsoiling plan are ripped lines and are always cut)")
     a = ap.parse_args(argv)
     try:
         plan = plan_io.load(a.folder, a.plan, a.draft)
@@ -289,6 +312,7 @@ def main(argv=None):
     mark = "DRAFT" if plan.draft else ""
     zone = (shapely.buffer(shapely.union_all(stretches.geometry.values), CLEARANCE_M + CUT_MARGIN_M, quad_segs=16)
             if len(stretches) else None)
+    cut_rows = a.cut_rows or plan.use == "subsoiling"    # the rows of a subsoiling plan are ripped lines
     flagged, dropped = [], []
     row_sources = []
     for r in plan.rows.itertuples():
@@ -302,7 +326,7 @@ def main(argv=None):
         order = sorted(range(len(frame)), key=lambda i: common.natural_key(frame.id.iloc[i]))
         return [(i, str(frame.id.iloc[j]), frame.geometry.iloc[j]) for i, j in enumerate(order, 1)]
 
-    rows = guidance_lines(row_sources, zone if a.cut_rows else None, dropped)
+    rows = guidance_lines(row_sources, zone if cut_rows else None, dropped)
     ripped = guidance_lines([(f"{mark}PASS{i:03d}", {"source": source}, geometry)
                              for i, source, geometry in in_id_order(passes)], zone, dropped)
     kept_clear = guidance_lines([(f"{mark}NORIP{i:03d}", {"source": source}, geometry)
@@ -319,33 +343,40 @@ def main(argv=None):
     srid = f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else None
 
     target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-guidance"
-    shutil.rmtree(target, ignore_errors=True)    # no line of an earlier drawing may stay in this folder
     left = target.with_name(f"{plan.family}-guidance")
     stale = plan.draft and left.is_dir()
-    (target / "shapefile").mkdir(parents=True)
-    info = {"tested_on_display": False, "note": NOT_TESTED, "plan": plan.id, "label": plan.label,
-            "drawing": plan.fingerprint, "draft": plan.draft, "isoxml_version": a.isoxml_version,
-            "transformation": move}
-    for kind, lines in (("rows", rows), ("passes", ripped)):
-        size = None
-        if lines:
-            file = target / kind / "TASKDATA" / "TASKDATA.XML"
-            file.parent.mkdir(parents=True)
-            file.write_text(taskdata(a.isoxml_version, site, polygons, lines, srid), encoding="utf-8")
-            write_lines(target / "shapefile" / f"{kind}.shp", lines)
-            size = file.stat().st_size
-        info[kind] = {"lines": len(lines), "largest_point_count": max((len(x["lon_lat"]) for x in lines), default=0),
-                      "taskdata_bytes": size,
-                      "names": [{key: value for key, value in x.items() if key != "lon_lat"} for x in lines]}
-    if kept_clear:
-        write_lines(target / "shapefile" / "do_not_rip.shp", kept_clear)
-    write_shapefile(target / "shapefile" / "boundary.shp", [f"{mark}BOUNDARY"],
-                    [shapely.transform(boundary, wgs84)])
-    info.update({"do_not_rip": {"lines": len(kept_clear), "clearance_m": CLEARANCE_M}, "rows_cut": a.cut_rows,
-                 "flagged_rows": flagged, "dropped": dropped})
-    (target / "guidance.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
-    (target / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, a.cut_rows, move),
-                                       encoding="utf-8")
+    new = target.with_name(f".{target.name}.part")    # complete first, then it takes the place of the old folder
+    try:
+        shutil.rmtree(new, ignore_errors=True)
+        (new / "shapefile").mkdir(parents=True)
+        info = {"tested_on_display": False, "note": NOT_TESTED, "plan": plan.id, "label": plan.label,
+                "drawing": plan.fingerprint, "draft": plan.draft, "isoxml_version": a.isoxml_version,
+                "transformation": move}
+        for kind, lines in (("rows", rows), ("passes", ripped)):
+            size = None
+            if lines:
+                file = new / kind / "TASKDATA" / "TASKDATA.XML"
+                file.parent.mkdir(parents=True)
+                file.write_text(taskdata(a.isoxml_version, site, polygons, lines, srid), encoding="utf-8")
+                write_lines(new / "shapefile" / f"{kind}.shp", lines)
+                size = file.stat().st_size
+            info[kind] = {"lines": len(lines), "largest_point_count": max((len(x["lon_lat"]) for x in lines), default=0),
+                          "taskdata_bytes": size,
+                          "names": [{key: value for key, value in x.items() if key != "lon_lat"} for x in lines]}
+        if kept_clear:
+            write_lines(new / "shapefile" / "do_not_rip.shp", kept_clear)
+        write_shapefile(new / "shapefile" / "boundary.shp", [f"{mark}BOUNDARY"],
+                        [shapely.transform(boundary, wgs84)])
+        info.update({"do_not_rip": {"lines": len(kept_clear), "clearance_m": CLEARANCE_M}, "rows_cut": cut_rows,
+                     "flagged_rows": flagged, "dropped": dropped})
+        (new / "guidance.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
+        (new / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, cut_rows, move),
+                                        encoding="utf-8")
+        take_place(new, target)
+    except (OSError, ValueError, RuntimeError) as error:    # pyogrio raises RuntimeError subclasses
+        shutil.rmtree(new, ignore_errors=True)
+        print(f"Error: the export cannot be written to {target}: {error}", file=sys.stderr)
+        return common.CODE_BAD_INPUT
 
     print(f"{plan.label} (drawing {plan.fingerprint})")
     print(NOT_TESTED)
@@ -360,7 +391,7 @@ def main(argv=None):
                   f"{max(len(x['lon_lat']) for x in lines)} points.")
     for x in flagged:
         print(f"{x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies in a do-not-rip stretch; "
-              + ("the row is cut there." if a.cut_rows else "the row is exported whole, do not rip along it there."))
+              + ("the row is cut there." if cut_rows else "the row is exported whole, do not rip along it there."))
     for x in dropped:
         print(f"{x['name']} ({x['source']}) is not exported: {x['reason']}.")
     print(f"Positions: WGS84, from {move['from']} with: {move['description']}"

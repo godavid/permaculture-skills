@@ -12,7 +12,8 @@ bash <skill>/scripts/run.sh export_guidance <folder> [--plan <family or id>] [--
     [--isoxml-version 4|3] [--cut-rows]
 ```
 
-`<folder>` is the `--out` folder of `make_plan`. Exit codes: 0 written, 1 the input cannot be read, 2 refused.
+`<folder>` is the `--out` folder of `make_plan`. Exit codes: 0 written, 1 the input cannot be read or the
+output cannot be written, 2 refused.
 
 Each statement below carries a label: **[schema]**, **[code]**, **[vendor]** and **[third party]** were read in
 the named source; **[checked]** was run offline during the design; **[choice]** is our decision or inference, and
@@ -33,7 +34,8 @@ Into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given; `<name
 | `README.txt` | What the operator has to know, with the rows that touch a do-not-rip stretch |
 | `guidance.json` | Line counts, the largest point count, the file sizes, the datum transformation, dropped lines, the plan id behind each line name, `"tested_on_display": false` |
 
-A second run replaces the whole folder of the same name, so no line of an earlier drawing stays in it. A draft
+A second run replaces the whole folder of the same name, so no line of an earlier drawing stays in it; when the
+new export cannot be written, the earlier folder stays as it was. A draft
 goes to `draft-<name>-guidance`: when `<name>-guidance` of an earlier, passed drawing is still there, the export
 prints a warning and leaves that folder as it is.
 
@@ -55,6 +57,8 @@ The numbers belong to one drawing of one plan; `guidance.json` holds the drawing
 - **Rows stay whole, but not silently.** Rows are planting lines, passes are rip lines [choice of this plan
   design]. The length of each row inside a stretch is printed and recorded (`flagged_rows`), and the stretches
   are exported, so that nobody rips along such a row without seeing it. `--cut-rows` cuts the rows like the passes.
+- **Rows of a subsoiling plan are always cut.** There the rows themselves are ripped, so they stop at do-not-rip
+  stretches like the passes, with or without `--cut-rows`.
 - **Rows and passes are two task data sets**, so the operator does not pick from one mixed list [choice].
 
 ## How to load it

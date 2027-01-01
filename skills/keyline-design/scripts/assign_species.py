@@ -29,12 +29,12 @@ front for a failed plan:
                             counts the planted positions, `rows` lists the numbers of the rows that
                             hold the species, separated by spaces.
 
-Exit codes: 0 done; 1 the folder or the assignment cannot be used (nothing is written); 2 there is
-no plan to use (see plan_io), for example a failed plan without `--draft`.
+Exit codes: 0 done; 1 the folder or the assignment cannot be used, or a file cannot be written (the
+earlier files stay as they were); 2 there is no plan to use (see plan_io), for example a
+failed plan without `--draft`.
 """
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 import re
@@ -47,7 +47,7 @@ DESCRIPTION = ("Assign a species to every tree position of a finished plan and w
                "Positions and spacing stay the plan's. The tool does not judge whether a species suits the site.")
 NOTICE = "This tool does not judge whether a species suits the site: check that before you order."
 FIELDS = {"plan", "fingerprint", "species", "rows", "default"}
-ROW_KEY = re.compile(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?")
+ROW_KEY = re.compile(r"([1-9][0-9]{0,5})(?:-([1-9][0-9]{0,5}))?")
 
 
 def refuse(message):
@@ -165,7 +165,7 @@ def main(argv=None):
         plan = plan_io.load(a.folder, a.plan, a.draft)
         if plan.use == "subsoiling":
             raise refuse("This is a subsoiling plan: it has no trees, so there is nothing to assign.")
-        if a.template:
+        if a.template is not None:
             write_template(Path(a.template), plan)
             return 0
         names, patterns = read_assignment(Path(a.species), plan)
@@ -187,14 +187,14 @@ def main(argv=None):
     planting = [(code, names[code], counts[code], " ".join(map(str, held_by[code]))) for code in sorted(names)]
 
     out = Path(a.out) if a.out else plan.folder / "result"
-    out.mkdir(parents=True, exist_ok=True)
     targets = (out / f"{plan.name}-species.csv", out / f"{plan.name}-planting-list.csv")
-    for target, header, content in zip(targets, (["row_no", "row", "tree", "species", "x", "y", "lon", "lat"],
-                                                 ["species", "name", "trees", "rows"]), (lines, planting)):
-        with open(target, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(header)
-            writer.writerows(content)
+    try:
+        plan_io.write_files(out, {
+            targets[0].name: plan_io.csv_text([["row_no", "row", "tree", "species", "x", "y", "lon", "lat"], *lines]),
+            targets[1].name: plan_io.csv_text([["species", "name", "trees", "rows"], *planting])})
+    except PlanError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return error.code
 
     print(f"{plan.label} (drawing {plan.fingerprint})")
     if plan.draft:

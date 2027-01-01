@@ -186,6 +186,8 @@ def test_failed_plan_needs_draft(project):
     html = page(folder, "draft-long")
     assert len(sheets(html)) == 2
     assert all(sheet.count('<text class="draft" ') == 1 for sheet in sheets(html))
+    # A quarter of the 277 mm high map. As an attribute the size would lose to the stylesheet's rule for `text`.
+    assert all(re.search(r'<text class="draft" [^>]*style="font-size:69\.2px"', sheet) for sheet in sheets(html))
     passed = finished_plan(p, [line(60), line(80)])
     assert draw(passed) == 0
     assert '<text class="draft" ' not in page(passed)
@@ -243,3 +245,66 @@ def test_bad_input_is_exit_1(project, tmp_path):
     (folder / "result" / "long-species.csv").write_text("row_no,tree\n1,1\n", encoding="utf-8")
     assert draw(folder) == 1
     assert not (folder / "result" / "long-planting.html").exists()
+
+
+def many_species(project, count):
+    """A 120 m row with 121 trees of `count` species, on 120 m x 60 m of land."""
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60)], tree_spacing_m=1.0)
+    codes = [f"S{i:02d}" for i in range(count)]
+    write_species(folder, [codes[i % count] for i in range(121)], {code: f"Species {code}" for code in codes})
+    return folder
+
+
+def test_codes_past_the_last_symbol_stand_clear_of_the_row(project):
+    folder = many_species(project, 14)
+    assert draw(folder) == 0
+    html = page(folder)
+    assert '<text class="tree s12 code"' in html and '<text class="tree s13 code"' in html
+    rule = re.search(r"\.code\{([^}]*)\}", html)
+    assert "paint-order:stroke;stroke:#fff;stroke-width:.8" in rule[1]
+    assert html.index(".tree{") < rule.start()      # equal weight: the later rule sets the white outline
+
+
+def test_key_of_sheets_shrinks_to_stay_inside_the_frame(project):
+    folder = many_species(project, 14)
+    assert draw(folder, "--paper", "A4", "--scale", 250) == 0
+    found = sheets(page(folder))
+    assert len(found) > 1
+    for sheet in found:
+        boxes = re.findall(r'<rect class="key[^"]*" x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"', sheet)
+        assert len(boxes) == len(found)
+        assert max(float(y) + float(h) for y, h in boxes) <= 200.0      # the frame of an A4 landscape sheet
+
+
+def test_legend_that_does_not_fit_is_refused(project, capsys):
+    folder = many_species(project, 60)
+    assert draw(folder, "--paper", "A4") == 1
+    error = capsys.readouterr().err
+    assert "legend does not fit" in error and "--paper" in error and "--portrait" in error
+    assert not (folder / "result" / "long-planting.html").exists()
+    assert draw(folder, "--paper", "A1") == 0
+    texts = re.findall(r'<text[^>]* y="([\d.]+)"', page(folder))
+    assert max(map(float, texts)) <= 584.0      # the frame of an A1 landscape sheet
+
+
+def test_slip_in_the_scale_is_refused(project, capsys):
+    folder = finished_plan(project("a"), [line(100)])
+    assert draw(folder, "--scale", 0.002) == 1
+    assert "500 for 1:500" in capsys.readouterr().err
+
+
+def test_species_position_that_is_no_number_is_refused(project):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60, 10, 40)], tree_spacing_m=10.0)
+    write_species(folder, ["OAK"] * 4, {"OAK": "Oak"}, shift=math.nan)
+    assert draw(folder) == 1
+
+
+def test_output_that_cannot_be_written_is_exit_1(project, capsys):
+    folder = finished_plan(project("a"), [line(100)])
+    (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
+    assert draw(folder, "--out", folder / "taken") == 1
+    assert "cannot be written" in capsys.readouterr().err

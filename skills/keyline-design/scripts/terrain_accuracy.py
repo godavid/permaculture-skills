@@ -25,7 +25,7 @@ inference, with the assumptions written into the report.
 
 The tool is informational: it gives no verdict and a plan that failed its checks is read as a
 DRAFT. Exit codes: 0 the report is written; 1 bad input (no or bad accuracy, no basis, a folder or
-file that cannot be read); 2 the folder holds no plan to read (as plan_io).
+file that cannot be read or written); 2 the folder holds no plan to read (as plan_io).
 """
 from __future__ import annotations
 
@@ -132,15 +132,22 @@ def thresholds(config, noise_pct, noise_accuracy):
             for key, value in found]
 
 
+def read_object(file):
+    content = json.loads(file.read_text(encoding="utf-8"))
+    if not isinstance(content, dict):
+        raise ValueError(f"{file} does not hold a JSON object")
+    return content
+
+
 def context(folder):
     """The terrain source and the roughness of step 01, when the files exist."""
     found = {"terrain": None, "roughness_noise_std_m": None}
     terrain, prepared = folder / "data" / "terrain.json", folder / "base" / "report" / "01-prepare.json"
     if terrain.is_file():
-        info = json.loads(terrain.read_text(encoding="utf-8"))
+        info = read_object(terrain)
         found["terrain"] = {key: info[key] for key in ("source_id", "name", "native_cell_m") if key in info}
     if prepared.is_file():
-        found["roughness_noise_std_m"] = json.loads(prepared.read_text(encoding="utf-8")).get("noise_std_m")
+        found["roughness_noise_std_m"] = read_object(prepared).get("noise_std_m")
     return found
 
 
@@ -237,10 +244,11 @@ def markdown(r):
 def main(argv=None):
     ap = plan_io.parser("Show what a stated vertical accuracy of the terrain model can resolve in a plan. "
                         "A plan that failed its checks is always read, as a DRAFT.")
-    ap.add_argument("--vertical-accuracy", metavar="M",
+    # nargs="?": an option without its value reaches the check below (exit 1) instead of argparse's own exit 2.
+    ap.add_argument("--vertical-accuracy", nargs="?", metavar="M",
                     help="vertical accuracy of the terrain model as a standard error (RMSE), m; required, no default")
-    ap.add_argument("--basis", help="where the accuracy figure comes from; required")
-    ap.add_argument("--relative-accuracy", metavar="M",
+    ap.add_argument("--basis", nargs="?", help="where the accuracy figure comes from; required")
+    ap.add_argument("--relative-accuracy", nargs="?", const="", metavar="M",
                     help="accuracy between nearby cells, m; replaces the figure in the gradient noise only")
     a = ap.parse_args(argv)
     accuracy = positive(a.vertical_accuracy)
@@ -285,15 +293,14 @@ def main(argv=None):
             "assumptions": list(ASSUMPTIONS),
         }
         out = Path(a.out) if a.out else plan.folder / "result"
-        text = json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False) + "\n", markdown(report)
-        out.mkdir(parents=True, exist_ok=True)
-        for suffix, content in zip(("json", "md"), text):
-            (out / f"{plan.name}-accuracy.{suffix}").write_text(content, encoding="utf-8")
+        plan_io.write_files(out, {
+            f"{plan.name}-accuracy.json": json.dumps(report, indent=1, ensure_ascii=False, allow_nan=False) + "\n",
+            f"{plan.name}-accuracy.md": markdown(report)})
     except plan_io.PlanError as error:
         print(f"Error: {error}", file=sys.stderr)
         return error.code
     except plan_io.UNREADABLE as error:
-        print(f"Error: the folder cannot be read: {error}", file=sys.stderr)
+        print(f"Error: the report cannot be made from this folder: {error}", file=sys.stderr)
         return 1
     every = report["sideways"]["all_rows"]
     within = [t["key"] for t in report["thresholds"] if t["within_noise"]]

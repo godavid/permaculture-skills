@@ -173,6 +173,9 @@ def test_contour_tolerance_and_context(project):
     ["--vertical-accuracy", "nan", "--basis", BASIS],
     ["--vertical-accuracy", "ten", "--basis", BASIS],
     ["--vertical-accuracy", "0.1", "--basis", BASIS, "--relative-accuracy", "0"],
+    ["--vertical-accuracy", "--basis", BASIS],                  # an option without its value
+    ["--vertical-accuracy", "0.1", "--basis"],
+    ["--vertical-accuracy", "0.1", "--basis", BASIS, "--relative-accuracy"],
 ])
 def test_bad_figures_are_refused(project, arguments, capsys):
     folder = plane(project)
@@ -219,3 +222,20 @@ def test_unreadable_folder_gives_code_1(project, tmp_path):
     (folder / "raster" / "work-dem.tif").unlink()
     assert run(folder) == 1
     assert not (folder / "result" / "long-accuracy.json").exists()
+
+
+def test_output_that_cannot_be_written_names_the_output(project, capsys):
+    folder = plane(project)
+    (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
+    before = files(folder)
+    assert run(folder, "--out", str(folder / "taken")) == 1
+    error = capsys.readouterr().err
+    assert "cannot be written" in error and "taken" in error and "cannot be read" not in error
+    assert files(folder) == before
+
+
+def test_context_file_of_another_shape_is_code_1(project, capsys):
+    folder = plane(project)
+    (folder / "data" / "terrain.json").write_text("7", encoding="utf-8")
+    assert run(folder) == 1
+    assert "terrain.json" in capsys.readouterr().err

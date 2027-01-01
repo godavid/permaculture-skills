@@ -469,3 +469,43 @@ def test_positions_use_the_transformation_of_the_site_in_another_projection(proj
     expected = gpd.GeoSeries([plan.boundary], crs=plan.rows.crs).to_crs(4326).iloc[0]
     assert shapely.hausdorff_distance(outline.exterior, expected.exterior) <= 1e-7      # degrees: about 1 cm
     assert summary(folder)["transformation"]["from"] == "EPSG:5514"
+
+
+def test_ripped_rows_of_a_subsoiling_plan_are_always_cut(project, capsys):
+    # Without trees the rows are the ripped lines: they must not run through a do-not-rip stretch.
+    folder = finished_plan(project("a"), [line(100)], use="subsoiling", do_not_rip=[LineString([(50, 90), (50, 110)])])
+    assert export(folder) == 0
+    plan = plan_io.load(folder)
+    rows = pieces_of(folder, plan, "rows")
+    assert list(rows) == ["ROW001A", "ROW001B"]
+    assert all(g.distance(plan.do_not_rip.geometry.iloc[0]) >= 0.5 for g in rows.values())
+    assert summary(folder)["rows_cut"] is True
+    assert "the row is cut there" in capsys.readouterr().out
+    readme = (target(folder) / "README.txt").read_text(encoding="utf-8")
+    assert "ripped rows" in readme and "planting line" not in readme
+
+
+def test_failed_export_keeps_the_earlier_one_whole(project, monkeypatch, capsys):
+    folder = finished_plan(project("a"), [line(100)], passes=[line(112.5)])
+    assert export(folder) == 0
+
+    def files():
+        return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+    before = files()
+
+    def no_space(*arguments, **options):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(export_guidance, "readme", no_space)      # the last file of the export
+    assert export(folder) == 1
+    assert files() == before and not list(folder.rglob(".long-guidance*"))
+    error = capsys.readouterr().err
+    assert error.startswith("Error: ") and "cannot be written" in error
+
+
+def test_output_folder_that_is_a_file_exits_with_1(project, capsys):
+    folder = finished_plan(project("a"), [line(100)])
+    (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
+    assert export(folder, "--out", str(folder / "taken")) == 1
+    assert "cannot be written" in capsys.readouterr().err

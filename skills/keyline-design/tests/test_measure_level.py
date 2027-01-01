@@ -7,10 +7,13 @@ import csv
 import hashlib
 import json
 
+from affine import Affine
 import numpy as np
 import pytest
+import rasterio
 from shapely import LineString
 
+import common
 import measure_level
 from conftest import write_raster, write_valley_distance
 from plan_folder import finished_plan
@@ -111,6 +114,7 @@ def test_guide_and_offset_rows_are_summarised_separately(project, capsys):
     guide_at, offset_at = text.index("Guide rows"), text.index("Offset rows")
     assert guide_at < offset_at
     assert "not level by design" in text[offset_at:]
+    assert "never counted as beyond the tolerance" in text[offset_at:] and "no tolerance applies" not in text
     assert "straightened on purpose" not in text and report["guide"]["straightened_on_purpose"] is False
 
 
@@ -221,3 +225,49 @@ def test_bad_input_is_code_1(project, capsys):
     assert measure_level.main([str(folder), "--plan", "nothing"]) == 1
     capsys.readouterr()
     assert not (folder / "result" / "long-level.csv").exists()
+
+
+def test_skew_reads_rasters_on_different_grids_at_the_points(project, capsys):
+    p = project("b")
+    write_valley_distance(p, lambda x, y: np.abs(x))
+    folder = finished_plan(p, [LineString([(0, 300), (180, 290)])], level_m=LEVEL,
+                           settings={"guidelines.skew_pct": 0.5})
+    # The plane does not depend on x. Same shape but 20 m further east; then 100 columns fewer in the west.
+    for z, east in ((p.surface.z, 20), (p.surface.z[:, 100:], 100)):
+        other = common.Surface(z, p.surface.transform * Affine.translation(east / p.cell, 0), p.crs)
+        other.write_grid(folder / "data" / "other.tif")
+        code, _, table, report = measure(folder, capsys, "--dem", folder / "data" / "other.tif")
+        assert code == 0 and report["guide"]["missing_samples"] == 0
+        assert float(table["K1-k0"]["max_dev_m"]) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_valley_distance_without_a_value_is_code_1(project, capsys):
+    p = project("b")
+    write_valley_distance(p, lambda x, y: np.full_like(x, np.nan))
+    folder = finished_plan(p, [line(300)], level_m=LEVEL, settings={"guidelines.skew_pct": 0.5})
+    assert measure_level.main([str(folder)]) == 1
+    assert "valley-distance.tif" in capsys.readouterr().err
+
+
+def test_raster_of_another_projection_or_unit_is_refused(project, capsys):
+    p = project("b")
+    folder = finished_plan(p, [line(300)], level_m=LEVEL)
+    other = folder / "data" / "other.tif"
+    for crs, words in (("EPSG:32634", "EPSG:32634"), (None, "no CRS")):
+        common.Surface(p.surface.z, p.surface.transform, crs).write_grid(other)
+        assert measure_level.main([str(folder), "--dem", str(other)]) == 1
+        error = capsys.readouterr().err
+        assert error.startswith("Error: ") and words in error and "other.tif" in error
+    p.surface.write_grid(other)
+    with rasterio.open(other, "r+") as raster:
+        raster.units = ("ft",)
+    assert measure_level.main([str(folder), "--dem", str(other)]) == 1
+    assert "'ft'" in capsys.readouterr().err
+    assert not (folder / "result" / "long-level.csv").exists()
+
+
+def test_output_that_cannot_be_written_is_code_1(project, capsys):
+    folder = finished_plan(project("b"), [line(300)], level_m=LEVEL)
+    (folder / "taken").write_text("a file, not a folder", encoding="utf-8")
+    assert measure_level.main([str(folder), "--out", str(folder / "taken")]) == 1
+    assert "cannot be written" in capsys.readouterr().err

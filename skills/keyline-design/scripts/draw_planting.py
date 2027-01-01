@@ -22,7 +22,8 @@ count. The default folder is `<folder>/result`. Positions that differ from the p
 belong to another drawing of the plan: the tool stops. Without the file the trees are plain dots.
 
 Exit codes: 0 done; 1 bad input (unreadable folder or species files, stale species, a wrong
-`--scale` or `--paper`); 2 no plan to use (see plan_io), for example a failed plan without `--draft`.
+`--scale` or `--paper`, a legend that does not fit the paper) or an output that cannot be
+written; 2 no plan to use (see plan_io), for example a failed plan without `--draft`.
 """
 from __future__ import annotations
 
@@ -45,6 +46,8 @@ PANEL = 66.0         # mm, width of the column with the title block and the lege
 PAD = 3.0            # mm, inside the column
 OVERLAP_MM = 10.0    # neighbouring sheets share this much
 BAR_MM = 50.0        # the scale bar is at most this long
+KEY_MM = (15.0, 40.0)   # the key of sheets is at most 40 mm high and shrinks down to 15 mm beside a long legend
+MAX_SHEETS = 1000    # more is a slip in --scale, not a drawing (own convention)
 TOLERANCE_M = 0.1    # inference: a species position this close to the plan's is the same tree (file rounding)
 
 # Symbols that differ in shape or filling, never in colour alone: (f filled | o open, path from the centre).
@@ -63,7 +66,7 @@ text{font:2.6px sans-serif;fill:#000}.t{font-size:3.4px;font-weight:bold}.b{font
 .norip{fill:none;stroke:#999;stroke-width:1.8}
 .start{fill:none;stroke:#000;stroke-width:.35}
 .tree{stroke:#000;stroke-width:.25}.f{fill:#000}.o{fill:#fff}
-.code{font-size:1.8px;text-anchor:middle;dominant-baseline:central;stroke:none;fill:#000}
+.code{font-size:2.2px;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:.8;fill:#000}
 .no{font-size:2.8px;font-weight:bold;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:.8}
 .draft{font-weight:bold;fill:#ccc;text-anchor:middle;dominant-baseline:central}
 .north,.bar{fill:#000}
@@ -124,13 +127,14 @@ def read_species(folder, name, trees):
         if listing.is_file():
             with open(listing, newline="", encoding="utf-8") as f:
                 names = {r["species"].strip(): r["name"].strip() for r in csv.DictReader(f)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as error:
         raise PlanError(f"The species files in {folder} cannot be read ({error!r}). {file.name} needs the columns "
                         "row_no,row,tree,species,x,y,lon,lat and the planting list species,name,trees,rows.",
                         1) from None
     keys = list(zip(trees.row_no.tolist(), trees.tree.tolist(), trees.x.tolist(), trees.y.tolist()))
-    if len(found) != len(keys) or any((no, tree) not in found or math.dist(found[no, tree][1:], (x, y)) > TOLERANCE_M
-                                      for no, tree, x, y in keys):
+    if len(found) != len(keys) or any(
+            (no, tree) not in found or not math.dist(found[no, tree][1:], (x, y)) <= TOLERANCE_M    # also a NaN
+            for no, tree, x, y in keys):
         raise PlanError(f"The species in {file} belong to another drawing of this plan: their tree positions are "
                         "not the plan's. Assign the species again, then draw.", 1)
     return [found[no, tree][0] for no, tree, _, _ in keys], names
@@ -181,7 +185,8 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
            f'{len(all_windows)}, north is up">']
     if plan.draft:
         cx, cy = MARGIN + map_w / 2, MARGIN + map_h / 2
-        out.append(f'<text class="draft" x="{cx:.1f}" y="{cy:.1f}" font-size="{min(map_w, map_h) / 4:.1f}" '
+        # An inline style: the stylesheet's rule for `text` beats a font-size attribute.
+        out.append(f'<text class="draft" x="{cx:.1f}" y="{cy:.1f}" style="font-size:{min(map_w, map_h) / 4:.1f}px" '
                    f'transform="rotate(-30 {cx:.1f} {cy:.1f})">DRAFT</text>')
     out.append(drawn("boundary", shapely.intersection(plan.boundary.boundary, view)))
     out.extend(drawn("norip", shapely.intersection(g, view)) for g in plan.do_not_rip.geometry.values)
@@ -262,13 +267,19 @@ def draw_sheet(plan, marks, legend, size, paper, scale, number, all_windows):
         else:
             entry(lambda x, y: symbol(x, y, index, code), words)
 
-    if len(all_windows) > 1:
+    several = len(all_windows) > 1
+    if several:
         y += 3.0
         say("Key of sheets", "b")
         y += 2.0
+    room = MARGIN + map_h - PAD - y
+    if room < (KEY_MM[0] if several else 0.0):
+        raise PlanError(f"The legend does not fit beside the map on {paper}. Use a larger --paper"
+                        + (" or --portrait." if width > height else "."), 1)
+    if several:
         w0, s0 = min(w[0] for w in all_windows), min(w[1] for w in all_windows)
         e1, n1 = max(w[2] for w in all_windows), max(w[3] for w in all_windows)
-        f = min((PANEL - 2 * PAD) / (e1 - w0), 40.0 / (n1 - s0))
+        f = min((PANEL - 2 * PAD) / (e1 - w0), min(room, KEY_MM[1]) / (n1 - s0))
         out.append('<g class="keymap">')
         for i, (a, b, c, d) in enumerate(all_windows, 1):
             out.append(f'<rect class="key{" here" if i == number else ""}" x="{px + (a - w0) * f:.2f}" '
@@ -330,21 +341,24 @@ def main(argv=None):
             scale = float(next(n for n in standard_scales()
                                if bounds[2] - bounds[0] <= map_w * n / 1000.0
                                and bounds[3] - bounds[1] <= map_h * n / 1000.0))
+        sheet_count = (max(1.0, (bounds[2] - bounds[0]) * 1000.0 / scale / map_w)
+                       * max(1.0, (bounds[3] - bounds[1]) * 1000.0 / scale / map_h))
+        if sheet_count > MAX_SHEETS:
+            raise PlanError(f"The scale 1:{scale:g} needs more than {MAX_SHEETS} sheets. --scale is the N of 1:N, "
+                            "for example 500 for 1:500.", 1)
         all_windows = windows(bounds, map_w * scale / 1000.0, map_h * scale / 1000.0, OVERLAP_MM * scale / 1000.0)
         paper = f"{a.paper.upper()} {'portrait' if a.portrait else 'landscape'}"
         sheets = [draw_sheet(plan, marks, legend, size, paper, scale, i, all_windows)
                   for i in range(1, len(all_windows) + 1)]
         title = escape(f"{plan.label} – planting drawing 1:{scale:g}")
+        target = (Path(a.out) if a.out else plan.folder / "result") / f"{plan.name}-planting.html"
+        plan_io.write_files(target.parent, {
+            target.name: f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
+                         f"<style>@page{{size:{size[0]}mm {size[1]}mm;margin:0}}\n{CSS}</style></head>\n<body>\n"
+                         + "\n".join(sheets) + "\n</body></html>\n"})
     except PlanError as error:
         print(f"Error: {error}", file=sys.stderr)
         return error.code
-
-    out = Path(a.out) if a.out else plan.folder / "result"
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"{plan.name}-planting.html"
-    target.write_text(f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'
-                      f"<style>@page{{size:{size[0]}mm {size[1]}mm;margin:0}}\n{CSS}</style></head>\n<body>\n"
-                      + "\n".join(sheets) + "\n</body></html>\n", encoding="utf-8")
     print(f"{plan.label}: scale 1:{scale:g} on {paper}, {len(sheets)} sheet{'' if len(sheets) == 1 else 's'}.")
     if species is None and len(trees):
         print("Species are not assigned: the trees are plain dots.")
