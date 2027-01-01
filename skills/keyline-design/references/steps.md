@@ -114,7 +114,8 @@ another CRS; it is reprojected and written to `project.boundary`).
   are set), and there is at least one keypoint or guide point. An unknown `keypoints` ID also gives 3 here.
 - A (`V1-A1`) is a flattening on the profile, B (`V1-B`) comes from contour spacing, C (`V1-C`) is the steepest
   point and is **not** a keypoint. Read the flags `at_mouth`, `confluence`, `on_workable_area`,
-  `in_excluded_strip`. Walk the candidates on site.
+  `in_excluded_strip`. `significant` = 1 means r is low enough and the drop in gradient (`drop_pct`) is at least
+  the noise floor of the profile (`noise_floor_pct`). Walk the candidates on site.
 
 ### 04 `draw_guidelines`: keylines and guidelines
 

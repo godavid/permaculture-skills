@@ -106,6 +106,8 @@ SCHEMA = {
                                          "rank": "int", "z_m": "float", "s_m": "float",
                                          "gradient_above_pct": "float",
                                          "gradient_below_pct": "float", "ratio_r": "float",
+                                         "drop_pct": "float", "noise_floor_pct": "float",
+                                         "significant": "bool",
                                          "R_ridge": "float", "R_shoulder": "float",
                                          "contour_interval_m": "float", "strength": "str",
                                          "remark": "str", "confluence": "bool",
