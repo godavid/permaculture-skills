@@ -525,12 +525,36 @@ def evaluate_row(ctx, parents, states, labels, previous=None, rips=None, ends=No
     return rows, turn_areas, trimmed
 
 
+def _split_crossings(workable, v, s, p, inside):
+    """Break sampled runs that leave the field between stations, including on the approach to a turn."""
+    if workable.covers(v):
+        return
+    xy = shapely.get_coordinates(v)
+    at = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+    runs = k.runs(inside)
+    while runs:
+        a, b = runs.pop()
+        if b <= a:
+            continue
+        # Keep the vertices between stations. A chord can miss an excursion or cut a corner.
+        i, j = np.searchsorted(at, [s[a], s[b]])
+        trace = LineString(np.vstack((p[a], xy[i:j], p[b])))
+        if workable.covers(trace):
+            continue
+        if b == a + 1:
+            inside[b] = False
+        else:
+            middle = (a + b) // 2
+            runs.extend(((a, middle), (middle, b)))
+
+
 def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=None, ends=None):
     P = ctx.P
     s, p = k.resample_again(v, P.step)
     is_inside = shapely.contains_xy(ctx.workable, p[:, 0], p[:, 1])
     if is_inside.sum() * P.step < P.min_row:
         return None
+    _split_crossings(ctx.workable, v, s, p, is_inside)
     lab = np.zeros(len(s), dtype=np.int8)
     points = shapely.points(p)
     collision = np.zeros(len(p), dtype=bool)

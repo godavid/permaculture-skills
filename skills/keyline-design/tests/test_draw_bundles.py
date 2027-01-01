@@ -477,6 +477,34 @@ def test_l3_without_wedge_min_is_an_error(project):
     assert run_it(p, "draw_bundles") == 1
 
 
+@pytest.mark.parametrize("l1", [False, True])
+def test_headland_stops_at_exclusion_between_samples(project, l1):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": l1})
+    P = draw_bundles.parameters(p.cfg)
+    v = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    s, xy = k.resample_again(v, P.step)
+    x, y = (xy[2] + xy[3]) / 2
+    assert s[3] < P.turn_area
+    slit = box(x - .05, y - 2, x + .05, y + 2)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(slit)
+    assert shapely.contains_xy(field, *xy.T).all()
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [v], [draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 2
+    assert all(g.disjoint(slit) for g in rows + turns)
+    assert rows[0].bounds[0] >= x + P.turn_area
+
+
+def test_between_samples_uses_the_actual_trace():
+    field = box(-1, -2, 11, 3).difference(box(4.9, .9, 5.1, 1.1))
+    for height, split in [(0, False), (1, True), (2, False)]:
+        line = LineString([(0, 0), (5, height), (10, 0)])
+        xy = np.array([line.coords[0], line.coords[-1]])
+        inside = np.ones(2, dtype=bool)
+        draw_bundles._split_crossings(field, line, np.array([0., line.length]), xy, inside)
+        assert inside.tolist() == [True, not split]
+
+
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])
 def test_l1_headland_only_at_boundary(project, l1, expected_beside_foreign):
     """L1 (unit test on the flat `b` surface): a foreign row at right angles splits the contour row
