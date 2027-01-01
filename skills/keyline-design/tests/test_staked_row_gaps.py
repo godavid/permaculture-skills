@@ -1,0 +1,63 @@
+"""Read the verified release and measure the actual row chords on each trial."""
+import json
+
+import pytest
+from shapely.geometry import LineString, box
+
+import check_stake_spans as spans
+from conftest import run_it, write_blocks, write_config, write_rows
+from test_stake_out import b_project, write_guide_line
+
+
+def test_joining_stakes_can_cut_across_a_bend(project, tmp_path, capsys):
+    p = b_project(project, valley_x=175., cell=2.)
+    write_config(p, {"pattern.row_spacing_m": 25., "metrics.row_spacing_tol_m": .5,
+                     "stakeout.stake_spacing_m": 20.})
+    write_blocks(p, [box(-60., 170., 60., 220.)], mode="bundle")
+    write_rows(p, [LineString([(-8, 200), (0, 202), (8, 200)]),
+                   LineString([(-.5, 176), (.5, 176)])], mode="bundle", k=[0, 1])
+    write_guide_line(p, 100.)
+    assert run_it(p, "stake_out") == 0
+    before = p.path_of.stakeout_csv.read_bytes()
+    target = tmp_path / "spans.json"
+    spans.main(["--config", str(p.config), "--tolerance", ".1", "--target", str(target)])
+    result = json.loads(target.read_bytes())["trials"]
+    original = result["original"]["row_clearance"]
+    assert (original["rows"], original["staked_rows"]) == (2, 1)
+    pair, = original["conflicts"]
+    assert pair["a"] == "A-k-0" and pair["b"] == "A-k-1"
+    assert pair["a_spans"] == [1] and pair["b_spans"] == []
+    assert pair["planned_m"] > pair["limit_m"] == 24.5
+    assert pair["chords_m"] == pytest.approx(24.)
+    assert result["kink"]["row_clearance"]["conflicts"] == []
+    assert "Row pairs below their minimum gap: 1" in capsys.readouterr().out
+    assert p.path_of.stakeout_csv.read_bytes() == before
+
+    # The second row has no stakes. Deselecting it should not erase the warning
+    # from a comparison with the released sheet.
+    write_rows(p, [LineString([(-8, 200), (0, 202), (8, 200)]),
+                   LineString([(-.5, 176), (.5, 176)])], mode="bundle", k=[0, 1], selected=[1, 0])
+    with pytest.raises(ValueError, match="complete row layer"):
+        spans.verification(p.config, True, .1)
+    assert p.path_of.stakeout_csv.read_bytes() == before
+
+
+def test_guidelines_are_not_tree_rows(project):
+    p = b_project(project, cell=2.)
+    assert run_it(p, "stake_out", "--guidelines") == 0
+    result = spans.verification(p.config, False, .1)
+    assert all("row_clearance" not in trial for trial in result["trials"].values())
+
+
+def test_row_on_a_guideline_keeps_its_planned_curve(project):
+    row = LineString([(-8, 200), (0, 202), (8, 200)])
+    p = b_project(project, valley_x=175., cell=2., line=row)
+    write_config(p, {"pattern.row_spacing_m": 25., "metrics.row_spacing_tol_m": .5,
+                     "stakeout.stake_spacing_m": 20.})
+    write_blocks(p, [box(-60., 170., 60., 220.)], mode="bundle")
+    write_rows(p, [row, LineString([(-.5, 176), (.5, 176)])], mode="bundle")
+    write_guide_line(p, 100.)
+    assert run_it(p, "stake_out") == 0
+    result = spans.verification(p.config, True, .1)
+    gap = result["trials"]["original"]["row_clearance"]
+    assert gap == {"rows": 2, "staked_rows": 0, "conflicts": []}
