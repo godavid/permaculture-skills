@@ -51,8 +51,9 @@ CRS as the imported `data/dem.tif`. The path is relative to the current working 
 keeps a copy in `data/reference.tif` so the same input is available at stake-out. Include that file
 when moving the run and check the right to share it before passing the run on.
 
-Step 01 compares unsmoothed elevations on a 10 m grid. It needs at least ten fully covered cells
-inside the boundary and enough spread to fit both surfaces. The plan page and `terrain.reference`
+Step 01 compares unsmoothed elevations on a 10 m grid. The centre of a cell must be inside the boundary
+and both grids must cover the cell fully. At least ten such cells are needed, with enough spread to fit
+a plane and a quadratic to the differences at the cell centres. The plan page and `terrain.reference`
 in `result/plan.json` describe the differences, terrain minus reference. A constant height offset
 affects the mean, a uniform tilt affects the fitted plane and a bowl or dome can show up in the
 curved part of the quadratic fit even with no overall tilt. Look at the coverage and the excluded
