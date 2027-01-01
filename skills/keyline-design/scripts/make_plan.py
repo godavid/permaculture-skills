@@ -362,6 +362,26 @@ def choose_threshold(project, expert):
                    "A smaller value finds more, shorter valleys.")
 
 
+def keypoint_evidence(project, points, chosen):
+    """Step 03 compares only the first profile break with the contour estimate in its valley."""
+    first = {p.valley_id: p for p in points.itertuples() if p.type_name == "A" and p.rank == 1}
+    contour = {p.valley_id: p for p in points.itertuples() if p.type_name == "B"}
+    for p in points[points.id.isin(chosen)].itertuples():
+        a, b = first.get(p.valley_id), contour.get(p.valley_id)
+        if a and b and p.id in (a.id, b.id) and p.strength in ("strong", "weak"):
+            note = (f"The valley profile ({a.id}) and contour spacing ({b.id}) differ by "
+                    f"{abs(a.z_m - b.z_m):.2f} m in elevation.")
+            if p.strength == "strong":
+                project.reasons.append(note)
+            else:
+                project.warnings.append(f"{note} Check the break in slope at {p.id} on site.")
+        else:
+            project.warnings.append(f"{p.id} has no direct comparison between the valley profile and contour spacing. "
+                                    "Check the break in slope on site.")
+        if p.confluence:
+            project.warnings.append(f"{p.id} is near a confluence. Check where the two flows meet before staking.")
+
+
 def choose_keypoints(project, expert):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
@@ -386,6 +406,7 @@ def choose_keypoints(project, expert):
                     f"{p.gradient_below_pct:.1f}%.")
     if chosen:
         project.decide("keypoints", chosen)
+        keypoint_evidence(project, points, chosen)
         taken = set(points[points.id.isin(chosen)].valley_id)
         others = sorted(set(points[points.type_name.isin(["A", "B"])].valley_id) - taken)
         if others:
