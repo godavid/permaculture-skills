@@ -36,6 +36,9 @@ Liget is where we use the skills ourselves. These rows are a plan, not planted y
 - **Two or three plans to choose from**, with a recommendation and the reason for it. If none is good enough, it says so.
 - **A map** that marks the risky stretches: too steep, or leading water the wrong way.
 - **Files for the field**: for your phone, for a GPS, for mapping software, and a list of points to mark out with stakes.
+- **If you ask for them**: guidance lines for a tractor (not yet tested on a real display), a drawing to print at a true
+  scale, a list of your species for the nursery, and two reports on how level the rows are and what your height map can
+  resolve.
 - **Every row measured**, not drawn by eye: its slope, its curves, and whether your tractor can follow it.
 
 You do not need to know keyline design. If you do, you can override every step.

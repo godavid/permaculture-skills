@@ -252,6 +252,138 @@ bash <skill>/scripts/run.sh check_ridge_flow --config keyline.toml --target ridg
 have no command line; `draw_variant` and `check_stake_spans` use them.
 `check_paths` and `check_ridge_flow` can report a bad argument or input as code 2, not 1.
 
+## Field outputs
+
+Six tools read one plan of a finished `make_plan` run and write what the field needs. None of them draws,
+moves or judges a row, and none changes a verdict of the plan. Run them by hand, after `make_plan`:
+
+```bash
+bash <skill>/scripts/run.sh <script> <folder> [--plan <family or id>] [--draft] [--out <dir>] [options]
+```
+
+`<folder>` is the `--out` folder of `make_plan`, not a `--config` file. `--plan` names another plan than the
+recommended one. The files go to `<folder>/result` unless `--out` is given. `<name>` in a file name is the
+plan's family (`water`, `long`, …), with `draft-` in front for a plan that failed its checks.
+
+- **A failed plan is a DRAFT.** The tools that write something to plant, order or drive by refuse it (code 2)
+  unless `--draft` is given; then the files and the printed text say DRAFT. A draft is not for marking out.
+- **Row numbers belong to one drawing of one plan.** After a redraw, or in another plan, the same number can be
+  another row. Run the tools again after every redraw, and never carry a number from one plan to another.
+- **Do-not-rip stretches stay in force** in every output. No tool removes or shortens one.
+- Exit codes here differ from the table at the top: 0 done; 1 the input cannot be read or used; 2 there is no
+  plan to use. A misspelt option also ends with code 2.
+
+### `plan_io`: the row numbers
+
+Row ids such as `K10-k+2` change on every redraw and sort badly as text, so every field tool calls a row by its
+number: 1…n, by bundle in natural order (`K2` before `K10`), then `k` from negative to positive, then the pieces
+of a cut row. The tool prints the table with the fingerprint of the drawing (12 characters that change when a row
+changes) and writes `<name>-row-numbers.csv` (`row_no,row,bundle,k,length_m,trees`).
+
+```bash
+bash <skill>/scripts/run.sh plan_io keyline-plan
+```
+
+Exit codes: 0 done. 1: no `result/plan.json`, an unknown plan, unreadable files. 2: a sketch-only folder, no
+recommended plan and none named with `--plan`, or a failed plan without `--draft`.
+
+### `export_guidance`: lines for a tractor display
+
+It writes every tree row and every plough pass as its own named guidance line (`ROW001` from the row number,
+`PASS001`…) into the folder `<name>-guidance/`: `rows/TASKDATA/TASKDATA.XML` and, when the plan has passes,
+`passes/TASKDATA/TASKDATA.XML` (ISOXML task data), `shapefile/` (rows, passes, boundary and do-not-rip stretches
+in WGS84), `README.txt` and `guidance.json`. **The files were not tested on a real display**, nor in any closed
+office software: tell the user so, and to try two rows and check one line on the ground first. Plough passes are
+cut 0.5 m clear of every do-not-rip stretch. Rows are planting lines and stay whole; the length of each row
+inside a stretch is printed and recorded, and `--cut-rows` cuts the rows too. `--isoxml-version 3` writes bare
+lines for a display that does not read version 4. Vendor formats are not written here; a third-party QGIS plugin
+under the GPL does that. Its link, the sources and the open risks are in [guidance-export.md](guidance-export.md).
+
+```bash
+bash <skill>/scripts/run.sh export_guidance keyline-plan --isoxml-version 4
+```
+
+Exit codes: 0 written. 1: the input cannot be read, or no transformation to WGS84 is installed. 2: refused (no
+plan to use, a failed plan without `--draft`, or no row to export). With `--draft` the folder is
+`draft-<name>-guidance` and every line name starts with `DRAFT`.
+
+### `assign_species`: species of every tree and the nursery list
+
+The species assignment is a JSON file of its own ([site-file.md](site-file.md#species-are-a-file-of-their-own)).
+`--template FILE` writes a starting file with the fingerprint and every row number, and never overwrites a
+file. `--species FILE` applies a filled file and writes `<name>-species.csv`
+(`row_no,row,tree,species,x,y,lon,lat`, one line per tree position) and `<name>-planting-list.csv`
+(`species,name,trees,rows`, one line per species code). Give exactly one of the two options. A pattern repeats
+along the row from tree 1 and starts again in every row. Positions and spacing stay the plan's. The tool counts;
+it does not judge whether a species suits the site, and neither do you without a source for that site.
+
+```bash
+bash <skill>/scripts/run.sh assign_species keyline-plan --template species.json
+bash <skill>/scripts/run.sh assign_species keyline-plan --species species.json
+```
+
+Exit codes: 0 done. 1: the folder or the assignment cannot be used, and nothing is written: an unknown field or
+species code, a row without a pattern, an existing template file, a subsoiling plan, or a fingerprint of another
+drawing (write a new template and assign again). 2: no plan to use, for example a failed plan without `--draft`;
+with it the list says that nobody should order from it.
+
+### `draw_planting`: a drawing at a true scale
+
+It writes `<name>-planting.html`: one sheet per page with the boundary, the rows with their row number at both
+ends, a ring at tree 1 of each row, the tree positions, the do-not-rip stretches, a north arrow, a scale bar and
+a legend. Printed at 100 % ("actual size", not "fit to page"), 1 m on the ground is 1000/N mm on paper; the user
+measures the scale bar with a ruler first. Without `--scale` the largest standard scale that fits one sheet is
+used. A given `--scale N` is kept, and a plan that does not fit is split into numbered, overlapping sheets.
+`--paper` is `A4` to `A0` (default `A3`, landscape; `--portrait` turns it). When `<name>-species.csv` and
+`<name>-planting-list.csv` are in the result folder, or in the folder given with `--species`, every species gets
+its own black-and-white symbol; otherwise the trees are plain dots. So run `assign_species` first.
+
+```bash
+bash <skill>/scripts/run.sh draw_planting keyline-plan --scale 500 --paper A3
+```
+
+Exit codes: 0 done. 1: an unreadable folder or species file, species positions of another drawing, a wrong
+`--scale` or `--paper`. 2: no plan to use, for example a failed plan without `--draft`; with it the sheets are
+marked DRAFT.
+
+### `terrain_accuracy`: what the terrain model can resolve
+
+It takes the vertical accuracy of the terrain model as a standard error (RMSE) in metres, with its source, and
+writes `<name>-accuracy.json` and `<name>-accuracy.md`. Both options are required and there is no default: get
+the figure from the survey report, the provider's data sheet or the user's own check points, never from the cell
+size. The report gives how far sideways a level line can lie (accuracy ÷ slope; undefined on ground flatter than
+0.5 %), the gradient noise over the measuring window (√2 × accuracy ÷ window), and which gradient thresholds of
+the plan lie within twice that noise. `--relative-accuracy` (the error between nearby cells) replaces the figure
+in the gradient noise only. These formulas and the two conventions have no published source here: they are
+inference (M-E13 in [rules.md](rules.md)). The report is informational. It passes or fails nothing.
+
+```bash
+bash <skill>/scripts/run.sh terrain_accuracy keyline-plan --vertical-accuracy 0.10 --basis "survey report, 12 check points"
+```
+
+Exit codes: 0 the report is written. 1: no or a bad accuracy, no `--basis`, an unreadable folder or file. 2: the
+folder holds no plan to read. A plan that failed its checks is always read, as a DRAFT; `--draft` is not needed.
+
+### `measure_level`: how far the drawn rows leave their level
+
+The drawn guide row is a smoothed and extended contour. The tool samples the final rows on
+`raster/work-dem.tif` every `--step` metres (default 2) and writes `<name>-level.csv` (one line per row:
+`row_no,row,kind,length_m,planned_level_m,max_dev_m,p90_dev_m,mean_abs_dev_m,within_tol_share,worst_at_m`) and
+`<name>-level.json`. A `guide` row (`k` = 0) is compared with its planned level and with the tolerance
+`guidelines.contour_tol_m`, or `--tolerance`. An `offset` row is not level by design: its departure from its own
+median height is context only. `--dem` measures another raster of the same projection. With
+`bundle.straightness_m` above 0 no contour is intended, and the report says so. The 0.05 m default tolerance is
+an inference (M-E12 in [rules.md](rules.md)). The report is informational: a row beyond the tolerance changes no
+verdict. A height in the model is not a level in the field, so levels are still checked on site.
+
+```bash
+bash <skill>/scripts/run.sh measure_level keyline-plan --tolerance 0.05
+```
+
+Exit codes: 0 done, also when rows exceed the tolerance. 1: an unreadable folder, plan or raster, a guide row
+without a level, or no valley distance for a skewed plan. 2: no plan to use. A plan that failed its checks is
+read and marked DRAFT; `--draft` changes nothing.
+
 ## Known limits
 
 - There is no block layout, pond, channel, road or tree-belt tool; only the bundle pattern with

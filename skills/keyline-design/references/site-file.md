@@ -47,6 +47,32 @@ A null spike result or null `possible_upsampling` means too few data to check. L
 gaps near rows. Elevations can be missing well before the edge of the grid. Even a cell with a height may lack
 the surrounding measurements needed for a reliable slope.
 
+## Species are a file of their own
+
+The site file has no field for species: `make_plan` refuses a field it does not know. Which species stands where is a
+separate JSON file, applied to a finished plan by `assign_species` ([steps.md](steps.md#field-outputs)):
+
+```json
+{
+  "plan": "long",
+  "fingerprint": "0123456789ab",
+  "species": { "T1": { "name": "First tree species" }, "S1": { "name": "First shrub species" } },
+  "default": ["S1"],
+  "rows": { "1-4": ["T1", "S1", "S1"], "7": ["T1", "-"] }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `plan` | Family or id of the plan the file is for |
+| `fingerprint` | The drawing the row numbers belong to. `assign_species --template` writes it. After a redraw it no longer matches and the file is refused: the same number can be another row |
+| `species` | Your own codes, each with a `name` and nothing else |
+| `rows` | Row number or range of row numbers → pattern: a list of codes, repeated along the row from tree 1; `"-"` leaves a position empty |
+| `default` | Optional pattern of every row that `rows` does not name. Without it every row must be named |
+
+The names above are placeholders. The file records the user's choice. Nothing in this skill says that a species
+suits a site, a soil or a climate.
+
 ## `expert`
 
 ```json
