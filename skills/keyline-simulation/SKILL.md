@@ -32,6 +32,11 @@ This runs three times as many cases. It repeats both soil states with the slot a
 with both effects off. The last run should match untreated land. If the ranking changes with the slot alone,
 check infiltration in the field before using it to choose a layout.
 
+If grouping the elevation cells would leave gaps at the drainage rim, the comparison can try a different
+alignment, then one finer grid. It does this only for groups of 2, 3 or 4 cells per side and only after the
+ungrouped grid passes the coverage check. All plans share one grid, selected before the storm runs.
+Mention any change recorded in `rain.md`. A small difference can depend on the grid.
+
 Tell the user:
 
 - how much more soaks in than without ripping, in mm and as a share, and whether the plans really differ;
