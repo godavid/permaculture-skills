@@ -30,7 +30,8 @@ Algorithm:
      segments (spacing = L / n ≤ stake_spacing); every valley and ridge crossing adds a stake,
      but if a regular stake is within MERGE_DIST_M, that stake takes the crossing type (so the
      spacing does not grow). A polyline baseline also has a stake at every kink.
-     Sequence numbers start at 1, at the start of the line.
+     Sequence numbers start at 1. In the layer, chainage_m is the distance along the line
+     from that first stake, before rounding the coordinates for the field instrument.
   3. z_dem_m comes from the working DEM (bilinear). z_plan_m: on a contour guideline the line's
      z_m; on a skewed one z_m + skew · (valley distance at the anchor − valley distance at the
      stake); on a curved k = 0 row the median of the DEM along the row (a contour); on a k = 0
@@ -245,7 +246,9 @@ def skew_history(cfg, paths, steps, step, bundle):
         e = steps[title]
         try:
             if title in ("04-guidelines", "05-bundles") and (e["status"] != "done" or e["open_decision"]):
-                raise ValueError
+                reason = f"needs a decision on {e['open_decision']}" if e.get("open_decision") else e["status"]
+                k.exit_with(k.CODE_BAD_INPUT, f"Error: prerequisite {title} {reason}. "
+                            f"Review the drawing checks in {report_it} and rerun {title} before stakeout.")
             matches = e["config_sha256"] == k.config_hash(cfg, e["config_keys"], e["decision_keys"])
             if matches and (title != step or "anchor_member_m" not in e["summary"]):
                 continue
@@ -890,7 +893,7 @@ def line_stakes_of(v, stake_spacing, dem, valley_dist, valleys, ridges):
         z_plan = np.full(len(s), v["z_m"])
     return [({"line_id": v["line_id"], "seq_no": i + 1, "x": float(x[i]), "y": float(y[i]),
               "z_dem_m": float(z_dem[i]), "z_plan_m": float(z_plan[i]), "type_name": places[i][1],
-              "verification": verification[i]}, Point(xy[i])) for i in range(len(s))]
+              "verification": verification[i], "chainage_m": float(s[i])}, Point(xy[i])) for i in range(len(s))]
 
 
 def line_check(v, stakes, stake_spacing):

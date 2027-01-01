@@ -59,6 +59,7 @@ def exports(project, summary, plan, folder):
     source = project.folder / "plans" / plan["id"]
     rows = project.layer(f"plans/{plan['id']}/pattern.gpkg", "rows").sort_values("id")
     draft = "" if plan["ok"] else "DRAFT "
+    note = ("Draft. Do not mark out. " if draft else "") + "Check levels on site before ripping, digging or planting."
     name = plan["family"] if plan["ok"] else f"draft-{plan['family']}"
     label = f"{draft}{summary['name']} – {plan['title']}"
     red = project.layer(f"plans/{plan['id']}/no-rip.gpkg", "do_not_rip")
@@ -66,7 +67,8 @@ def exports(project, summary, plan, folder):
              for frame, title_of, css in ((rows, "{}Row {}", "row"), (red, "{}DO NOT RIP {}", "red"))
              for r in frame.to_crs(4326).itertuples() for title in [title_of.format(draft, r.id)]]
     marks = "".join(
-        f"<Placemark><name>{xml(n)}</name><styleUrl>#{css}</styleUrl><LineString><tessellate>1</tessellate><coordinates>"
+        f"<Placemark><name>{xml(n)}</name><description>{note}</description><styleUrl>#{css}</styleUrl>"
+        "<LineString><tessellate>1</tessellate><coordinates>"
         + " ".join(f"{x},{y}" for x, y in c) + "</coordinates></LineString></Placemark>" for n, css, c in lines)
     (folder / f"{name}-rows.kml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
@@ -74,25 +76,35 @@ def exports(project, summary, plan, folder):
         '<Style id="row"><LineStyle><color>ff3f7a1f</color><width>3</width></LineStyle></Style>'
         '<Style id="red"><LineStyle><color>ff1b35d1</color><width>6</width></LineStyle></Style>'
         f"{marks}</Document></kml>\n", encoding="utf-8")
-    tracks = "".join(f"<trk><name>{xml(n)}</name><trkseg>"
+    tracks = "".join(f"<trk><name>{xml(n)}</name><desc>{note}</desc><trkseg>"
                      + "".join(f'<trkpt lat="{y}" lon="{x}"/>' for x, y in c) + "</trkseg></trk>" for n, _, c in lines)
     (folder / f"{name}-rows.gpx").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="keyline-design" '
         f'xmlns="http://www.topografix.com/GPX/1/1">{tracks}</gpx>\n', encoding="utf-8")
     files = [f"{name}-rows.kml", f"{name}-rows.gpx"]
     # The working file's own rip layers follow another rule than do_not_rip; two answers would confuse.
-    for layer, _ in pyogrio.list_layers(source / "pattern.gpkg"):
-        if layer not in ("rips", "no_rip"):
-            data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
-            pyogrio.write_dataframe(data, folder / f"{name}-plan.gpkg", layer=layer, driver="GPKG")
-    files.append(f"{name}-plan.gpkg")
-    for original, copy in (("passes.gpkg", "passes.gpkg"),
-                           ("stakeout-stake_points.csv", "stakes.csv")):
-        if (source / original).exists():
-            shutil.copyfile(source / original, folder / f"{name}-{copy}")
-            files.append(f"{name}-{copy}")
+    package = folder / f"{name}-plan.gpkg"
+    for layer, geometry in pyogrio.list_layers(source / "pattern.gpkg"):
+        if layer in ("rips", "no_rip", "stake_points") or (draft and geometry in ("Point", "MultiPoint")):
+            continue
+        data = pyogrio.read_dataframe(source / "pattern.gpkg", layer=layer)
+        pyogrio.write_dataframe(data, package, layer=layer, driver="GPKG")
+    files.append(package.name)
+    if (source / "passes.gpkg").exists():
+        shutil.copyfile(source / "passes.gpkg", folder / f"{name}-passes.gpkg")
+        files.append(f"{name}-passes.gpkg")
     if len(red):
-        red.to_file(folder / f"{name}-plan.gpkg", layer="do_not_rip", driver="GPKG")
+        red.to_file(package, layer="do_not_rip", driver="GPKG")
+    if not plan["ok"]:
+        return files
+    # A failed check may leave both working files behind. Issue only the pair retained at verification.
+    checked = getattr(project, "checked_stakes", {}).get(plan["id"])
+    if plan.get("stakes_ok") is True and "stakes_error" not in plan and checked is not None:
+        table, points = checked
+        # on_rip refers to the working rips, not to the final do_not_rip map.
+        points.drop(columns="on_rip", errors="ignore").to_file(package, layer="stake_points", driver="GPKG")
+        (folder / f"{name}-stakes.csv").write_bytes(table)
+        files.append(f"{name}-stakes.csv")
     if summary["answers"]["use"] != "subsoiling":
         table = []
         for r in rows.itertuples():
