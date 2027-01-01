@@ -13,6 +13,7 @@ import shapely
 from scipy.sparse.csgraph import maximum_bipartite_matching
 from scipy.spatial import cKDTree
 
+import stake_clearance
 import stake_out as kit
 import common as k
 from check_paths import finalized, point_item
@@ -267,7 +268,7 @@ def search(title, g, p, s, t, tolerance, lower, the_rest, manifest, loop_ring, p
     return rows
 
 
-def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=None):
+def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=None, *, row_check=None):
     segments, variants_list = {}, {}
     if radius is not None and (elapsed is None or not 0 < radius < tolerance):
         raise ValueError("The position uncertainty test needs --together and a positive radius below the tolerance.")
@@ -352,6 +353,8 @@ def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=
             self_intersection=[n for n, v in m.items() if v["self_intersecting"] or v["closed"]],
             relations=relations(pairs),
             encounters=displacements(original, pairs, tolerance), lines=m)
+        if row_check:
+            data_items[mode]["row_clearance"] = row_check(geom_info)
         if mode in together:
             paths, notes_map, minimum = together[mode]
             a = data_items[mode]
@@ -385,6 +388,12 @@ def read_csv_file(path_of):
 
 
 def produce(cfg, path_of, complete):
+    """Reproduce the issued points, including when checking a legacy field sheet."""
+    lines, ident, _ = _load(cfg, path_of, complete)
+    return lines, ident
+
+
+def _load(cfg, path_of, complete):
     sheet = path_of.report_dir/("09-stakeout.json" if complete else "04-stakeout.json")
     files_list = [path_of.guidelines, path_of.stakeout, path_of.landform, path_of.stakeout_csv, sheet]
     if complete:
@@ -401,17 +410,21 @@ def produce(cfg, path_of, complete):
         raise ValueError("The report does not come from the given release.")
     plan = [(v["line_id"], v["geom"]) for v in kit.start_lines(cfg, None)]
     kinks = {}
+    selected = None
+    row_ids = set()
     if complete:
         # For an older release, also measure the deviation of a missing kink stake.
         segmented = {v["line_id"] for v in info["lines"] if v.get("segments")}
         row_line = k.read_layer(cfg, path_of.pattern, "rows")
         keyline_variants_geom = shapely.union_all([g for _, g in plan])
         skipped_items = []
-        for _, r in row_line[(row_line["selected"] == 1) & (row_line["k"] == 0)].iterrows():
+        selected = row_line[row_line["selected"] == 1]
+        for _, r in selected[selected["k"] == 0].iterrows():
             g = kit.line_to_stake(r)
             if r["mode"] not in ("straight", "polyline") and kit.coincides(g, keyline_variants_geom):
                 skipped_items.append(str(r["id"]))
             else:
+                row_ids.add(str(r["id"]))
                 plan.append((str(r["id"]), g))
                 if r["mode"] in ("straight", "polyline") and str(r["id"]) in segmented:
                     kinks[str(r["id"])] = kit.base_breaks(g)
@@ -450,17 +463,30 @@ def produce(cfg, path_of, complete):
         lines[title] = g, separation
     if csv_location or fingerprint() != ident:
         raise ValueError("Extra stake, or a file changed while it was being read.")
-    return lines, ident
+    return lines, ident, (selected, row_ids)
 
 
 def verification(config, complete, tolerance, lower=None, elapsed=None, place="peak", radius=None):
     ident = sha256(config.read_bytes()).hexdigest()
     cfg = k.load_config(config)
     k.check_project_crs(cfg)
-    lines, files_list = produce(cfg, k.file_paths(cfg), complete)
+    lines, files_list, (rows, staked) = _load(cfg, k.file_paths(cfg), complete)
     if sha256(config.read_bytes()).hexdigest() != ident:
         raise ValueError("The configuration has changed.")
-    return dict(config_sha256=ident, files_sha256=files_list, complete=complete, **measure_it(lines, tolerance, lower, elapsed, place, radius))
+    limits = stake_clearance.limits(cfg, rows)
+
+    def row_check(trial):
+        # Never replace a row by the stakes of a nearby guideline. Keep every
+        # row without its own stake list at its original geometry.
+        try:
+            return stake_clearance.check(rows, limits, {i: trial[i] for i in staked})
+        except ValueError as error:
+            # Some trials are self-intersecting. Keep the other diagnostics.
+            return {"unavailable": str(error)}
+
+    assessment = measure_it(lines, tolerance, lower, elapsed, place, radius,
+                            row_check=row_check if limits is not None else None)
+    return dict(config_sha256=ident, files_sha256=files_list, complete=complete, **assessment)
 
 
 def main(argv=None):
@@ -494,6 +520,12 @@ def main(argv=None):
                 continue
             print(f"{mode} – {v['point_count']} points, {v['large_count']}/{v['spacing_count']} spacings above the limit, "
                   f"largest deviation {v['largest_m']:.4f} m")
+            gap = v.get("row_clearance")
+            if gap and "unavailable" in gap:
+                print(f"  Cannot check gaps between rows: {gap['unavailable']}")
+            elif gap:
+                print(f"  Straight connections on {gap['staked_rows']} of {gap['rows']} rows. "
+                      f"Row pairs below their minimum gap: {len(gap['conflicts'])}.")
     except (ValueError, OSError, KeyError, TypeError, csv.Error, ArithmeticError) as error:
         k.exit_with(k.CODE_BAD_INPUT, f"Error: the stake spacing check failed. {error}")
 
