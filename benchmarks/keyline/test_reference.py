@@ -28,7 +28,11 @@ class KeypointTest(TestCase):
             config = "[keypoint]\ngradient_window_m.value=20\nmouth_dist_m.value=10\n[decisions]\n"
             (plan / "keyline.toml").write_text(config)
             self.assertEqual(keypoints(site), ("0/2", "–", "–"))
-            (plan / "keyline.toml").write_text(config + 'keypoints.value=["V1-A1"]\n')
+            chosen = config + 'keypoints.value=["V1-A1"]\n'
+            (plan / "keyline.toml").write_text(chosen)
+            self.assertEqual(keypoints(site), ("1/2", "1.00 m", "4.50 m"))
+            # Admit station 170 at the mouth. The longer window alone must exclude it.
+            (plan / "keyline.toml").write_text(chosen.replace("m.value=20", "m.value=40").replace("m.value=10", "m.value=0"))
             self.assertEqual(keypoints(site), ("1/2", "1.00 m", "4.50 m"))
 
 
