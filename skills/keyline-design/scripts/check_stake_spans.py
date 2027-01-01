@@ -292,7 +292,7 @@ def fill_row_gaps(lines, first, check, tolerance, lower):
     def long_enough(name, positions):
         new = [a not in issued[name] or b not in issued[name] for a, b in zip(positions, positions[1:])]
         xy = np.round(places(lines[name][0], positions), 3)
-        return np.all(np.linalg.norm(np.diff(xy, axis=0), axis=1)[new] >= minimum)
+        return np.all(np.linalg.norm(np.diff(xy, axis=0), axis=1)[new] + NOISE_M >= minimum)
 
     while pending:
         spans = {(pair[side], i - 1) for pair in pending for side in ("a", "b")

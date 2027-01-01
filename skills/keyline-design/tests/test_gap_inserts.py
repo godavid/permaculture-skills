@@ -51,3 +51,12 @@ def test_avoid_putting_an_extra_stake_too_close_to_an_original_one():
     pair, = trials["original"]["row_clearance"]["conflicts"]
     assert pair["chords_m"] < pair["limit_m"] < pair["planned_m"]
     assert "row_gaps" not in trials
+
+
+def test_half_metre_after_rounding_at_large_eastings():
+    # A 300 by 400 mm step can round just below 0.5 m in projected coordinates.
+    a = LineString([(650000.3, 200000.5), (650000.6, 200000.1), (650004.3, 200000.5)])
+    b = LineString([(650001.9, 200004.4), (650001.9, 200005.4)])
+    trials = run(a, b)
+    assert trials["row_gaps"]["added_chainages_m"] == {"A": [pytest.approx(.5)]}
+    assert trials["row_gaps"]["row_clearance"]["conflicts"] == []
