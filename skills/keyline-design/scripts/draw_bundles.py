@@ -616,8 +616,8 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
             return False
         outside = shapely.get_coordinates(approach.difference(ctx.workable))
         first = shapely.line_locate_point(approach, shapely.points(outside)).min()
-        boundary = approach.interpolate(first)
-        return not any(a.foreign and a.conflict_detail([boundary])[0][0] for a in states)
+        before = substring(approach, 0., float(first))
+        return not any(a.foreign and a.conflict_detail([before])[0][0] for a in states)
 
     mark_it("conflict", int((is_inside & collision).sum()))
     lab[is_inside & collision] = 1

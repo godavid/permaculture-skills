@@ -572,6 +572,23 @@ def test_first_obstacle_decides_whether_a_foreign_conflict_needs_a_turn(project,
         assert (row, turns) == (plain, original)
 
 
+def test_clearance_can_end_before_a_narrow_exclusion_in_the_same_step(project):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    x, y = xy[2]
+    # The free row starts at x. Heading back towards x-2, the first clearance
+    # ends before x-1.2. Only the second one reaches the occupied station.
+    occupied = draw_bundles.Status(6.)
+    occupied.add_to([LineString([(x-.5, y+5.997), (x-.5, y+50)]),
+                     LineString([(x-2, y-5.997), (x-2, y-50)])], [])
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(box(x-1.4, y-1, x-1.2, y+1))
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [occupied, draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == 1 and len(turns) == 1
+
+
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])
 def test_l1_headland_only_at_boundary(project, l1, expected_beside_foreign):
     """L1 (unit test on the flat `b` surface): a foreign row at right angles splits the contour row
