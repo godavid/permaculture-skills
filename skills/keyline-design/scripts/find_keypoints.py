@@ -50,10 +50,17 @@ Algorithm:
      over that of the length above (L = `keypoint.gradient_window_m`, full windows only). A
      candidate is a local minimum below C with r < 1 and no minimum with a smaller r within L
      (of the close minima from one flattening, r decides). Significant flattening:
-     r <= `keypoint.a_significant_r_max`. Rank (`rank` field, A1, A2, ...): the significant
-     candidates first, in order downward from the valley head (T-17: the first significant
-     flattening is the keypoint, the ones below do not override it), then the minor ones in the
-     same way (noted in `remark`); r is only a secondary sort key. r is kept in `ratio_r`.
+     r <= `keypoint.a_significant_r_max` and a drop in gradient (above minus below, `drop_pct`) of
+     at least the noise floor (`noise_floor_pct`): on a gentle floor a low ratio can be noise
+     alone (experiment 8). The floor is `keypoint.a_noise_sigmas` standard errors of the drop,
+     with the height noise estimated from the profile itself: the robust spread (MAD) of the
+     residual of a local quadratic fit over a window of about L, corrected for the noise the fit
+     absorbs; 0 turns the floor off. Every record carries `drop_pct`, `noise_floor_pct` and
+     `significant`. Rank (`rank` field, A1, A2, ...): the significant candidates first, in order
+     downward from the valley head (T-17: the first significant flattening is the keypoint, the
+     ones below do not override it), then the others in the same way (noted in `remark`: a minor
+     flattening, or one within the roughness of the profile); r is only a secondary sort key. r is
+     kept in `ratio_r`.
   4. Strips for every contour interval in `keypoint.contour_intervals_m` (levels are whole
      multiples of the interval). Per strip (upper and lower level):
        - valley spacing: arc length on the profile between the first crossings of the two levels;
@@ -143,6 +150,7 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points
+from scipy.signal import savgol_coeffs, savgol_filter
 
 import analyse_landform as lmod
 import common as k
@@ -187,6 +195,7 @@ def _parameters(cfg):
         p = {"step": float(k.value(cfg, "keypoint.profile_step_m")),
              "L": float(k.value(cfg, "keypoint.gradient_window_m")),
              "r_max": float(k.value(cfg, "keypoint.a_significant_r_max")),
+             "noise_sigmas": float(k.value(cfg, "keypoint.a_noise_sigmas")),
              "contour_intervals": sorted(float(h) for h in k.value(cfg, "keypoint.contour_intervals_m")),
              "shoulder": float(k.value(cfg, "keypoint.shoulder_fraction")),
              "inward": float(k.value(cfg, "keypoint.guide_point_inward_m")),
@@ -207,7 +216,8 @@ def _parameters(cfg):
         bad.append("shoulder_fraction")
     if not (math.isfinite(p["valley_head_acc"]) and p["valley_head_acc"] >= 0):
         bad.append("valley_head_min_flow_acc_m2")
-    for title, key_of in (("confluence_dist", "confluence_dist_m"), ("mouth_dist", "mouth_dist_m")):
+    for title, key_of in (("noise_sigmas", "a_noise_sigmas"), ("confluence_dist", "confluence_dist_m"),
+                          ("mouth_dist", "mouth_dist_m")):
         if not (math.isfinite(p[title]) and p[title] >= 0):
             bad.append(key_of)
     if isinstance(p["b_sustained"], bool) or not isinstance(p["b_sustained"], int) \
@@ -322,12 +332,40 @@ def window_gradients(sz, s, L):
     return above, below_down, (below_down / above if above > 0 else math.nan)
 
 
-def a_candidates(sz, s_c, L, r_max=1.0):
-    """Local minima of r(s) below C, r < 1. A minimum is a candidate only if no candidate with a
-    smaller r lies within L (the two windows of length L overlap, and noise would make several
-    close minima out of one flattening). Order (T-17): the significant ones (r <= r_max) first,
-    downward from the valley head (increasing s), then the rest likewise; r is the secondary key.
-    Returns [(r, s)]."""
+def noise_floor(sz, L, n_sigmas):
+    """The smallest drop in gradient (above minus below, a ratio) that stands out from the noise of
+    the profile: `n_sigmas` standard errors of the drop. The drop is (z(s - L) - 2 z(s) + z(s + L))
+    / L, so with independent height noise sigma_z its standard error is sqrt(6) sigma_z / L.
+    sigma_z is the robust standard deviation (1.4826 MAD) of the residual of z against a local
+    quadratic fit over a window of about L, divided by sqrt(1 - h), where h is the share of a
+    height's own noise that the fit absorbs. 0 if `n_sigmas` is 0 or the profile is too short for
+    the fit."""
+    z = sz["z"]
+    half = min(int(round(L / float(np.median(np.diff(sz["s"]))) / 2)), (len(z) - 1) // 2)
+    if n_sigmas == 0 or half < 2:
+        return 0.0
+    n = 2 * half + 1
+    residual = (z - savgol_filter(z, n, 2))[half:len(z) - half]   # full windows only
+    spread = 1.4826 * float(np.median(np.abs(residual - np.median(residual))))
+    sigma_z = spread / math.sqrt(1 - float(savgol_coeffs(n, 2)[half]))
+    return n_sigmas * math.sqrt(6) * sigma_z / L
+
+
+def is_significant(sz, s, L, r_max, floor):
+    """True if the flattening at s is significant: r <= r_max and the drop in gradient is at least
+    `floor` (`noise_floor`). False where a window is truncated."""
+    above, below_down, r = window_gradients(sz, s, L)
+    return bool(r <= r_max and above - below_down >= floor)
+
+
+def a_candidates(sz, s_c, L, r_max=1.0, floor=0.0):
+    """Local minima of r(s) below C, r < 1. Of the minima within L of each other only one is a
+    candidate (the two windows of length L overlap, and noise would make several close minima out
+    of one flattening): a significant one (`is_significant`: r <= r_max and a drop of at least
+    `floor`) before any other, so a flattening within the roughness never hides a significant one
+    next to it; among equals the smaller r. Order (T-17): the significant ones first, downward from
+    the valley head (increasing s), then the rest likewise; r is the secondary key. Every candidate
+    is returned. Returns [(r, s)]."""
     r = np.array([window_gradients(sz, s, L)[2] for s in sz["s"]])
     minima = []
     for i in range(1, len(r) - 1):
@@ -335,11 +373,12 @@ def a_candidates(sz, s_c, L, r_max=1.0):
             continue
         if sz["s"][i] > s_c and r[i] < 1 and r[i] < r[i - 1] and r[i] <= r[i + 1]:
             minima.append((float(r[i]), float(sz["s"][i])))
+    insignificant = {ss: not is_significant(sz, ss, L, r_max, floor) for _, ss in minima}
     output = []
-    for rr, ss in sorted(minima):
+    for rr, ss in sorted(minima, key=lambda x: (insignificant[x[1]], x)):
         if all(abs(ss - s2) >= L for _, s2 in output):
             output.append((rr, ss))
-    return sorted(output, key=lambda x: (x[0] > r_max, x[1], x[0]))
+    return sorted(output, key=lambda x: (insignificant[x[1]], x[1], x[0]))
 
 
 def cut_through(sz, level):
@@ -703,6 +742,7 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
                 "s_m": strip_zone["s_upper_m"], "z_m": strip_zone["upper_m"], "R_ridge": strip_zone["R_ridge"],
                 "R_shoulder": strip_zone["R_shoulder"], **_xy(sz, strip_zone["s_upper_m"])}
     strips_1m = strips_h.get(B_CONTOUR_INTERVAL, [])
+    floor = noise_floor(sz, p["L"], p["noise_sigmas"])
 
     def record(cand_id, type_name, rank, s, note_text):
         above, below_down, r = window_gradients(sz, s, p["L"])
@@ -710,6 +750,8 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
         rec = {"id": f"{vid}-{cand_id}", "valley_id": vid, "type_name": type_name, "rank": rank,
                "z_m": z_s(sz, s), "s_m": s, "gradient_above_pct": 100 * above,
                "gradient_below_pct": 100 * below_down, "ratio_r": r,
+               "drop_pct": 100 * (above - below_down), "noise_floor_pct": 100 * floor,
+               "significant": is_significant(sz, s, p["L"], p["r_max"], floor),
                "R_ridge": strip_zone["R_ridge"] if strip_zone else math.nan,
                "R_shoulder": strip_zone["R_shoulder"] if strip_zone else math.nan,
                "contour_interval_m": B_CONTOUR_INTERVAL, "strength": "-", "remark": note_text}
@@ -729,9 +771,16 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
     records_list.append(rc)
     points.append(pc)
     # (3) A candidates.
-    for rank, (r, s) in enumerate(a_candidates(sz, s_c, p["L"], p["r_max"]), start=1):
-        rec, pt = record(f"A{rank}", "A", rank, s, "" if r <= p["r_max"] else
-                         f"minor flattening (r > {k.number(p['r_max'], 2)})")
+    for rank, (r, s) in enumerate(a_candidates(sz, s_c, p["L"], p["r_max"], floor), start=1):
+        if r > p["r_max"]:
+            note = f"minor flattening (r > {k.number(p['r_max'], 2)})"
+        elif not is_significant(sz, s, p["L"], p["r_max"], floor):
+            above, below_down, _ = window_gradients(sz, s, p["L"])
+            note = (f"the flattening is within the roughness of the profile (drop {k.percent(100 * (above - below_down))}"
+                    f" < noise floor {k.percent(100 * floor)})")
+        else:
+            note = ""
+        rec, pt = record(f"A{rank}", "A", rank, s, note)
         records_list.append(rec)
         points.append(pt)
     # B candidate (1 m interval); the other intervals go into the remark.
@@ -763,8 +812,9 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
     summary_data.update({
         "C": {"s_m": s_c, "z_m": z_s(sz, s_c), "gradient_pct": 100 * float(sz["gradient"][ic]),
               **_xy(sz, s_c)},
-        "A": [{"id": r["id"], "rank": r["rank"], "significant": bool(r["ratio_r"] <= p["r_max"]),
+        "A": [{"id": r["id"], "rank": r["rank"], "significant": r["significant"],
                "s_m": r["s_m"], "z_m": r["z_m"], "ratio_r": r["ratio_r"],
+               "drop_pct": r["drop_pct"], "noise_floor_pct": r["noise_floor_pct"],
                "gradient_above_pct": r["gradient_above_pct"],
                "gradient_below_pct": r["gradient_below_pct"],
                "confluence": r["confluence"], "at_mouth": r["at_mouth"],

@@ -75,6 +75,10 @@ gradient_window_m = { value = 50.0, basis = "Inference", rule = "H-21, T-13" }
 # downward (T-17). The source gives no threshold. On a synthetic test valley with 3.4 cm of DTM
 # noise, real flattenings had r = 0.42–0.75 and noise minima 0.79–0.99.
 a_significant_r_max = { value = 0.85, basis = "Experiment", rule = "T-17" }
+# A significant flattening must also drop the gradient (above minus below) by this many standard
+# errors of the noise, estimated from the long profile itself: on a gentle valley floor a low r
+# can be noise alone. 0 turns this floor off.
+a_noise_sigmas = { value = 3.0, basis = "Experiment", rule = "H-21, experiment 8" }
 # Contour intervals tried when comparing the contour spacing in the valley and on the ridge, m.
 contour_intervals_m = { value = [0.5, 1.0, 2.0], basis = "Inference", rule = "T-54" }
 # Where the "shoulder" sits between the valley and the ridge, as a share of the distance along
