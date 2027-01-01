@@ -28,7 +28,13 @@
 | `row_spacing_m` | Distance between rows, at least the machine width plus 0.5 m | a whole number of machine passes |
 | `tree_spacing_m` | Distance between trees in a row | from the use |
 | `rip_between_rows_m` | Also plan plough passes between the rows, this far apart | no passes between rows |
+| `wind_from` | Direction the wind comes from, in degrees clockwise from true north (0 or 360 north, 90 east) | no wind comparison |
 | `expert` | Fixed professional choices, see below | chosen by rule |
+
+If you give a wind direction, the comparison shows how much of each checked drawing runs across
+the wind. Each straight segment of a row counts by its mapped length if its axis is within 30°
+of perpendicular to the wind. The axis uses the mean of the two forward bearings on WGS84.
+The calculation excludes passes between rows. It does not estimate shelter or change the choice of plan.
 
 ## Check the terrain before relying on a row
 
@@ -46,6 +52,17 @@ A small cell size in a file does not establish survey accuracy. The preparation 
 A null spike result or null `possible_upsampling` means too few data to check. Look at `raster/coverage.tif` for
 gaps near rows. Elevations can be missing well before the edge of the grid. Even a cell with a height may lack
 the surrounding measurements needed for a reliable slope.
+
+The map also uses two checks from `base/report/02-landform.json`:
+
+- `warning_slope_workable_m2` measures ground steeper than `landform.warning_slope_pct` (default 17.6%)
+  outside the excluded areas. This field check does not change the exclusion threshold or measure the
+  slope along a row. Look at the slope classes in `base/landform.gpkg` and check the ground on site.
+- `catchments.possible_inflow_segments` lists the `valley_id` values in the `catchments` layer. The
+  model treats cells next to missing data or the edge of the grid as outlets. It flags a catchment
+  if a higher outlet cell neighbours a lower cell whose next flow step stays inside, using the
+  smoothed heights. All assigned cells count, including small parts missing from the largest polygon
+  shown for a segment. This neither measures outside runoff nor rules it out elsewhere.
 
 ## `expert`
 
