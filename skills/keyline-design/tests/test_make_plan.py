@@ -124,6 +124,8 @@ def plan(family, length, risk, ok=True):
     ([plan("long", 1000, 0), plan("water", 1100, 0)], "long"),
     ([plan("long", 1000, 0.05), plan("water", 990, 0)], "water"),
     ([plan("long", 1000, 0.05), plan("water", 800, 0)], "long"),
+    ([plan("long", 1000, 0.10), plan("water", 950, 0.09)], "water"),
+    ([plan("long", 1000, 0.10), plan("water", 949, 0.09)], "long"),
     ([plan("long", 1000, 0.6), plan("water", 500, 0.02)], "water"),
     ([plan("long", 1000, 0.6), plan("wide", 900, 0.2)], "wide"),
     ([plan("long", 1000, 0.6), plan("water", 900, 0.3)], None),
@@ -139,6 +141,137 @@ def test_risk_is_stated():
     assert "60%" in text and "12%" in text and "do not rip" in text
 
 
+def trial(name, length, risk, *problems):
+    return {**plan("long", length, risk, ok=not problems), "id": name, "rows": 3, "problems": list(problems)}
+
+
+@pytest.mark.parametrize("risk, length, other_risk, winner", [
+    (0.26, 995, 0.01, "long-fitted"),  # the only possible recommendation
+    (0.26, 600, 0.25, "long-fitted"),  # the length band starts after the risk cut
+    (0.25, 949, 0.01, "long"),
+    (0.09, 950, 0.01, "long-fitted"),
+    (0.09, 995, 0.09, "long"),
+    (0.09, 1000, 0.01, "long-fitted"),
+    (0.09, 1000, 0.09, "long")])
+def test_best_uses_risk_within_the_length_band(risk, length, other_risk, winner):
+    pair = [trial("long", 1000, risk), trial("long-fitted", length, other_risk)]
+    for order in (pair, pair[::-1]):
+        plans = m.best(order)
+        assert [p["id"] for p in plans] == [winner]
+        assert m.recommend(plans)[0] == winner
+
+
+def test_risk_limit_is_clear_even_when_rounding_would_hide_a_breach():
+    reasons = []
+    longest = trial("long", 1000, 0.2504)
+    fitted = trial("long-fitted", 995, 0.25)
+    assert m.best([longest, fitted], reasons) == [fitted]
+    assert "25.0% risky" in reasons[-1] and "over 25% risky" in reasons[-1]
+    assert "over 25%" in m.recommend([longest])[1]
+
+
+def test_best_keeps_geometry_first_and_drafts_stay_drafts():
+    drafts = [trial("long-smooth", 1100, 0, "tight", "short"), trial("long-fitted", 999, 0, "short"),
+              trial("long", 1000, 0.05, "tight"), trial("long-round", 1000, 0, "short")]
+    for order in (drafts, drafts[::-1]):
+        picked = m.best(order)
+        assert picked == [drafts[2]] and m.recommend(picked)[0] is None
+    risky = trial("long-smooth-fitted", 500, 0.26)
+    assert m.best([*drafts, risky]) == [risky] and m.recommend([risky])[0] is None
+
+
+def test_best_uses_existing_attempts_when_choosing_the_wide_layout(tmp_path, monkeypatch):
+    def draw(project, a, family, rule, style):
+        name = family + (f"-{style}" if style else "")
+        drawing = trial(name, 995 if style else 1000, 0.01 if name == "long-fitted" else 0.26)
+        return {**drawing, "family": family, "rule": rule}
+
+    monkeypatch.setattr(m, "draw", draw)
+    project = m.Project(tmp_path)
+    project.fixed.add("guidelines.skew_pct")
+    results = m.draw_all(project, {}, workers=2)
+    assert len(results) == 6  # only two styles per family when the geometry passes
+    wide = [r for r in results if r["family"] == "wide"]
+    assert len(wide) == 2 and all(r["rule"] == m.RUN_THROUGH for r in wide)
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("guidelines.skew_pct", 0.), ("guidelines.skew_pct", .1),
+    ("guidelines.skew_margin_max_pct", .1), ("metrics.p90_max_pct", .1), ("metrics.max_max_pct", .1)])
+def test_automatic_grade_respects_site_settings(tmp_path, monkeypatch, setting, value):
+    def draw(project, a, family, rule, style):
+        assert "guidelines__skew_pct" not in rule
+        return {**trial(family + style, 1000, .12), "family": family, "rule": rule, "style": style}
+
+    project = m.Project(tmp_path)
+    project.set(setting, value)
+    project.fixed.add(setting)
+    monkeypatch.setattr(m, "draw", draw)
+    assert len(m.draw_all(project, {}, 2)) == 6
+
+
+@pytest.mark.parametrize("length, risk, ok, winner", [
+    (950, .05, True, "water-graded"), (949, .05, True, "water"),
+    (1200, .18, True, "water"), (1100, .02, False, "water"), (0, None, False, "water")])
+def test_optional_grade_earns_its_place(tmp_path, monkeypatch, length, risk, ok, winner):
+    def draw(project, a, family, rule, style):
+        if "guidelines__skew_pct" in rule:
+            assert family == "water" and not style and rule["guidelines__skew_pct"] == .2
+            if not length:
+                return dict(id="water-graded", family="water", ok=False, error="no line")
+            return {**trial("water-graded", length, risk), "family": family, "rule": rule, "style": style,
+                    "skew_pct": .2, "ok": ok, "problems": [] if ok else ["turn"]}
+        return {**trial(family + style, 999 if style else 1000, .12), "family": family, "rule": rule, "style": style}
+
+    project = m.Project(tmp_path)
+    monkeypatch.setattr(m, "draw", draw)
+    results = m.draw_all(project, {}, 2)
+    assert len(results) == 7
+    plans = m.best(results)
+    assert next(p["id"] for p in plans if p["family"] == "water") == winner
+    attempt = m.attempts(results, plans)[-1]
+    assert attempt["kept"] == (winner == "water-graded")
+    assert bool(attempt["skip_reason"]) == (risk == .18)
+    if winner == "water-graded":
+        config = m.plan_settings(project, dict(width=3.), results[-1]["rule"], "", 20.)
+        assert config["guidelines__skew_pct"] == .2
+
+
+def test_attempts_explain_the_choice_without_exporting_logs_or_nonfinite_numbers():
+    results = [trial("long", 1000, 0.26), trial("long-fitted", 995, 0.01),
+               trial("long-smooth", 1200, 0, "tight"),
+               dict(id="water", family="water", ok=False, error="internal-failure", length_m=np.inf, risk_share=np.nan)]
+    reasons = []
+    plans = m.best(results, reasons)
+    attempts = m.attempts(results, plans)
+    assert len(attempts) == len(results) and "internal-failure" not in json.dumps(attempts, allow_nan=False)
+    assert [a["id"] for a in attempts if a["kept"]] == ["long-fitted"]
+    assert attempts[0]["geometry_ok"] and attempts[0]["length_m"] == 1000 and attempts[0]["risk_share"] == 0.26
+    assert attempts[2]["success"] and not attempts[2]["geometry_ok"]
+    assert not attempts[3]["success"] and attempts[3]["risk_share"] is None and attempts[3]["length_m"] is None
+    assert any("long-fitted" in r and "25%" in r for r in reasons)
+
+
+@pytest.mark.parametrize("bundle_code, metrics_code", [(2, 0), (0, 2), (2, 2)])
+def test_trial_problems_name_only_the_failed_steps_and_the_row(tmp_path, bundle_code, metrics_code):
+    s = dict(geometry_ok=False, bundle_code=bundle_code, metrics_code=metrics_code, curve=[],
+             continuous_curve={"rows": {"faulty_line_count": 0}}, tight_side_offset_rows=[], banned_rows=[], short_rows=[])
+    report = tmp_path / "report"
+    report.mkdir()
+    (report / "05-bundles.json").write_text(json.dumps({"rows": [
+        dict(id="R1", passed=True, reasons=[]), dict(id="R2", passed=False, reasons=["banned"])]}), encoding="utf-8")
+    (report / "07-measure.json").write_text(json.dumps({"rows": [
+        dict(row_id="R3", passed=False, reasons=["max"])]}), encoding="utf-8")
+    problems = m.problems(s, tmp_path)
+    assert len(problems) == 1  # more detail must not penalise a draft in best()
+    text = problems[0]
+    assert ("report/05-bundles.json" in text) == ("R2" in text) == ("headland" in text) == bool(bundle_code)
+    assert ("report/07-measure.json" in text) == ("R3" in text) == bool(metrics_code)
+    s["short_rows"] = ["R4"]
+    assert len(m.problems(s, tmp_path)) == 1
+    assert ("report/05-bundles.json" in m.problems(s)[0]) == bool(bundle_code)
+
+
 def test_whole_run(tmp_path):
     land = terrain(tmp_path)
     out = tmp_path / "out"
@@ -148,6 +281,7 @@ def test_whole_run(tmp_path):
     prepared = json.loads((out / "base/report/01-prepare.json").read_text(encoding="utf-8"))
     assert any("edge of the working grid" in w for w in prepared["warning"])
     assert set(prepared["warning"]) <= set(s["warnings"])
+    assert {a["id"] for a in s["attempts"] if a["kept"]} == {p["id"] for p in s["plans"]}
     chosen = next(p for p in s["plans"] if p["id"] == s["recommended"])
     assert chosen["ok"] and chosen["min_radius_m"] >= 4
     # Every published row lies on the land, in both the phone file and the GIS file.
@@ -170,6 +304,9 @@ def test_whole_run(tmp_path):
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
     assert "Target spacing" in page and "Closest rows" in page
+    assert "Too close / too far apart" in page and "Do not rip (overlaps counted once)" in page
+    assert "Guide surface" in page and page.count('class="keyline"') >= len(s["plans"])
+    assert all("guidelines.gpkg" in p["file_sha256"] for p in s["plans"])
     assert "Within target / unmeasured" in page and "shares of the workable area" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3

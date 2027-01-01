@@ -91,3 +91,21 @@ there is no pair within twice the target.
 `used_points` lists the chosen keypoints or guide points whose groups kept at least one row. `from_guides_m` sums
 the rows of those groups, including offsets. A line on the map through a point is a guide. A group can lose every
 row during fitting, in which case the point is in `unused_points`.
+
+### Check why one drawing survived
+
+The planner tries two styles for each layout. It tries smoother pairs only if neither passes the row
+checks. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
+95% to 100% of the longest remaining length it prefers the smaller risky share, then the longer
+drawing. If every drawing fails, the one with the fewest reported problems is a draft.
+
+For a Water first drawing with some risk or a failed check, the planner can also try one shallow
+grade. This experiment lowers the guide contours by 0.2 m for every 100 m farther from the valley.
+It leaves the terrain and slope limits unchanged and measures the actual rows again. A trial with
+more risky length as a share of the total cannot replace a passing Water first drawing. Set
+`"guidelines.skew_pct": 0` under `expert.settings` to keep the guides level. Any explicit grade,
+including zero, takes precedence. A grade above the site's limits is never tried automatically.
+
+Look at `attempts` in `result/plan.json` for each grade, length, risky share and row check. `kept`
+means the drawing appears on the map. Only `recommended` identifies the planner's first choice.
+Ripping risk combines steep stretches and stretches leading towards a valley, counting overlap once.

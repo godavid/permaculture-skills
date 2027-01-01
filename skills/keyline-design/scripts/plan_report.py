@@ -151,14 +151,13 @@ def write(project, summary, drawings):
         source = drawings / p["id"]
         flags = project.layer(f"{source}/no-rip.gpkg", "do_not_rip").geometry.values
         p["files"] = exports(project, summary, p, folder, source)
+        lines = project.layer(source / "guidelines.gpkg", "start_lines")
+        used = project.config["decisions"]["guideline_directions"]["value"]
         svg.append(f'<g class="plan" id="plan-{p["family"]}">'
                    + layer("headland", f"{source}/pattern.gpkg", "headlands")
                    + layer("pass", f"{source}/passes.gpkg", "passes")
-                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags) + "</g>")
-    if not summary["sketch"]:
-        lines = project.layer("base/guidelines.gpkg", "start_lines")
-        used = project.config["decisions"]["guideline_directions"]["value"]
-        svg.append(drawn("keyline", lines[lines.id.isin(used)].geometry.values))
+                   + layer("row", f"{source}/pattern.gpkg", "rows") + drawn("flag", flags)
+                   + drawn("keyline", lines[lines.id.isin(used)].geometry.values) + "</g>")
     svg.append(drawn("boundary", [land]))
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     if len(points):
@@ -245,8 +244,12 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
               ("Target spacing", lambda p: f"{p['spacing_m']:g} ± {p['layout']['tolerance_m']:g} m"),
+              ("Guide surface", lambda p: f"{p['skew_pct']:g}% fall away from valleys" if p["skew_pct"]
+               else "Level contours"),
               ("Within target / unmeasured",
                lambda p: f"{p['layout']['on_target_share']:.1%} / {p['layout']['unmeasured_share']:.1%}"),
+              ("Too close / too far apart",
+               lambda p: f"{p['layout']['too_close_share']:.1%} / {p['layout']['too_wide_share']:.1%}"),
               ("Closest rows, including tips",
                lambda p: f"{p['layout']['closest_m']:.2f} m" if p["layout"]["closest_m"] is not None
                else f"no pair within {2 * p['spacing_m']:g} m"),
@@ -256,6 +259,7 @@ def compare(plans, subsoiling, limit, limits_changed):
               ("Typical / longest row", lambda p: f"{p['median_m']:.0f} m / {p['longest_m']:.0f} m"),
               ("Tightest curve",
                lambda p: f"{p['min_radius_m']:.1f} m radius" if p["min_radius_m"] < 1e4 else "straight"),
+              ("Do not rip (overlaps counted once)", lambda p: p["risk_text"]),
               (f"Too steep to rip (over {limit:g}%)",
                lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
               ("Leads water to a valley (falls more than 0.3%)",
