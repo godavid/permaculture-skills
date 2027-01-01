@@ -1,4 +1,5 @@
 """The one-command planner: answers, avoid layers, choices and one whole run on a synthetic valley."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -303,10 +304,29 @@ def test_whole_run(tmp_path):
     assert (out / "result" / f"{chosen['family']}-stakes.csv").exists()
     page = (out / "result" / "map.html").read_text(encoding="utf-8")
     assert "Test &lt;valley&gt;" in page and "<valley>" not in page
+    assert s["planner"] == dict(m.planner_version(), defaults_sha256=hashlib.sha256(m.DEFAULTS.read_bytes()).hexdigest())
+    assert all(f"<code>{s['planner'][key][:12]}</code>" in page for key in ("scripts_sha256", "defaults_sha256"))
     assert "Target spacing" in page and "Closest rows" in page
     assert "Too close / too far apart" in page and "Do not rip (overlaps counted once)" in page
     assert "Guide surface" in page and page.count('class="keyline"') >= len(s["plans"])
     assert all("guidelines.gpkg" in p["file_sha256"] for p in s["plans"])
+    assert "Low points to check" in page and "A zero count does not rule out ponding." in page
+    assert any(p.get("low_points") for p in s["plans"])
+    for p in s["plans"]:
+        name = p["family"] if p["ok"] else f"draft-{p['family']}"
+        file = out / "result" / f"{name}-plan.gpkg"
+        if not p["ok"]:
+            assert "low_points" not in p
+        assert ("row_lows" in gpd.list_layers(file).name.tolist()) == bool(p.get("low_points"))
+        if p.get("low_points"):
+            lows = gpd.read_file(file, layer="row_lows")
+            assert p["ok"] and len(lows) == p["low_points"] and "show-lows" in page
+            # A short warning under a low point must still be visible.
+            group = page.split(f'id="plan-{p["family"]}"', 1)[1].split("</g>", 1)[0]
+            assert group.rindex('class="low"') < group.index('class="flag"')
+            shapes = gpd.read_file(file, layer="rows").set_index("id").geometry
+            assert all(shapes.loc[q.row_id].interpolate(q.chainage_m).distance(q.geometry) < .001
+                       for q in lows.itertuples())
     assert "Within target / unmeasured" in page and "shares of the workable area" in page
     assert not re.search(r'(?:src|href)="https?:', page)
     assert (out / "decisions.md").read_text(encoding="utf-8").count("\n- ") >= 3
