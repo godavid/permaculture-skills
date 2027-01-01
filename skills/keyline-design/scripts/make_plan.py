@@ -511,12 +511,14 @@ def choose_directions(project, expert):
     # A single unusable automatic guide would prevent staking every other guide.
     fixed = set(expert.get("keypoints", []))
     manual = expert.get("guideline_directions", {})
-    proposed, unfit = {}, {}
+    proposed, unfit, closed = {}, {}, []
     for r in use.itertuples():
         if r.source_id in fixed or r.id in manual or k.simple_open_line(r.geometry):
             proposed[r.id] = r.proposed_direction
         else:
             unfit[r.id] = r.proposed_direction
+            if isinstance(r.geometry, shapely.LineString) and r.geometry.is_closed:
+                closed.append(r.id)
     proposed.update(manual)
     if unfit:
         names = ", ".join(unfit)
@@ -527,6 +529,8 @@ def choose_directions(project, expert):
             # unrelated contours for a keyline. Step 09 will refuse these lines.
             proposed = unfit
             message = f"None of the selected guides can be staked. The map shows {names} for orientation only."
+        if closed:
+            message += f" Closed loop at {', '.join(closed)}. Stake-out needs two distinct ends."
         project.reasons.append(message)
         project.warnings.append(message)
     if not proposed:
@@ -1153,7 +1157,7 @@ def verify_stakes(folder, cfg):
                 and expected["csv"] == hashlib.sha256(csv).hexdigest()
                 and k.crs_error(cfg, points.crs, "stake_points") is None
                 and expected["stake_points"] == digest.hexdigest()):
-            return csv, points
+            return csv, points, report.get("row_clearance")
     except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
         raise SiteError("The stake-out files are incomplete or unreadable.") from error
     raise SiteError("The stake-out files are incomplete or differ from the checked files.")
@@ -1168,10 +1172,12 @@ def stakes(project, a, plan):
         # stake_out only trusts terrain that was prepared for this very output folder.
         project.run("prepare_terrain", config=config, log=f"stakes-{plan['id']}-terrain")
         project.run("stake_out", config=config, log=f"stakes-{plan['id']}")
-        csv, points = verify_stakes(project.folder / "plans" / plan["id"], project.config)
+        csv, points, gaps = verify_stakes(project.folder / "plans" / plan["id"], project.config)
         project.checked_stakes[plan["id"]] = (csv, points)
         plan["stake_count"] = len(points)
         plan["stakes_ok"] = True
+        if gaps is not None:
+            plan["row_clearance"] = gaps
     except SiteError as error:
         plan["stakes_ok"] = False
         plan["stakes_error"] = str(error)

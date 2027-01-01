@@ -20,6 +20,7 @@ from rasterio.windows import from_bounds
 import shapely
 
 import common as k
+import stake_clearance
 from row_lows import row_lows
 from valley_profiles import profiles
 
@@ -313,11 +314,19 @@ def bullets(texts):
     return "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in texts) + "</ul>"
 
 
+def gap_note(p):
+    """The check concerns the issued stakes only, not a draft or a missing sheet."""
+    if not (p["ok"] and p.get("stakes_ok") and f"{p['family']}-stakes.csv" in p["files"]):
+        return "no stakes issued"
+    return stake_clearance.note(p.get("row_clearance"))
+
+
 def compare(plans, subsoiling, limit, limits_changed, wind=None):
     passed = "passed, with limits changed by the expert" if limits_changed else "passed"
     fields = [("Row checks", lambda p: passed if p["ok"] else "draft: " + "; ".join(p["problems"])),
               ("Stake-out points", lambda p: f"{p['stake_count']:,} checked"
                if p.get("stakes_ok") and f"{p['family']}-stakes.csv" in p["files"] else "no stakes issued"),
+              ("Gaps if row stakes are joined directly", gap_note),
               ("Rows", lambda p: f"{p['rows']}"),
               ("Total row length", lambda p: f"{p['length_m']:,.0f} m"),
               ("Trees", lambda p: f"{p['trees']:,} at {p['tree_spacing_m']:g} m"),
@@ -360,6 +369,9 @@ def compare(plans, subsoiling, limit, limits_changed, wind=None):
     return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
             f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>"
             f"{wind_note}"
+            "<p>The direct connections use the issued points on rows with their own stakes. Other rows keep "
+            "their planned curves. See <code>row_clearance</code> in <code>plan.json</code> for the row IDs "
+            "and the first stake of each affected span. Recheck the gaps after moving stakes.</p>"
             "<p>Spacing includes neighbouring groups. The percentages within target and unmeasured refer to "
             "total row length. A place is within target "
             "when at least one side is measured and every measured side fits. We look for facing rows within twice "
