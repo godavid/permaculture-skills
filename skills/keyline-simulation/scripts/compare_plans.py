@@ -121,7 +121,9 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
                 excluded = shapely.union_all([simulate.layer_name(str(folder / path), crs)
                                               for path in terrain.get("exclude", [])])
                 site = survey(land, excluded, folder / terrain["dem"])
-            check_survey(m, site, item["tree_spacing_m"])
+            # draw_variant writes measurements to four decimals. Keep the full spacing for the trees.
+            spacing = simulate.number(item["tree_spacing_m"], "tree_spacing_m", .001)
+            check_survey(m, site, round(spacing, 4))
         else:
             print(f"Warning: no {files}/summary.json to verify the site against the older drawing.", file=sys.stderr)
         if rip_budget_m is not None:

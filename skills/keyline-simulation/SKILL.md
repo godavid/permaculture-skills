@@ -35,9 +35,10 @@ Mention any change recorded in `rain.md`. A small difference can depend on the g
 
 Keep the whole design folder together. The comparison checks the rows, passes and no-rip areas
 against the measured files listed in `result/plan.json`. Each drawing's `summary.json` ties the
-rows and passes to the work DEM, boundary, excluded ground and tree spacing. A fixed-length
-trial checks the same inputs before shortening the strips. This check does not certify a new
-driving route or change which drawing the planner recommends.
+rows and passes to the work DEM, boundary, excluded ground and tree spacing. The comparison
+checks spacing to the four decimal places in the measurement and places trees at the original
+spacing. A fixed-length trial checks the same inputs before shortening the strips.
+This check does not certify a new driving route or change which drawing the planner recommends.
 
 If an older run did not record the measurement file and it is missing, the comparison warns
 that it cannot check the site against the drawing. The layer count alone cannot tell whether

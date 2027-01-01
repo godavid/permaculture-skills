@@ -153,7 +153,10 @@ def test_rain_comparison_uses_the_measured_site(tmp_path, budget, capsys):
     with pytest.raises(ValueError, match="summary.json"):
         run()
     report.write_text(json.dumps(m))
-    p["tree_spacing_m"] = 6
+    p["tree_spacing_m"] = 5.000049
+    update()
+    assert run()["plans"][1]["tree_spacing_m"] == 5.000049
+    p["tree_spacing_m"] = 5.000051
     update()
     with pytest.raises(ValueError, match="tree spacing"):
         run()
