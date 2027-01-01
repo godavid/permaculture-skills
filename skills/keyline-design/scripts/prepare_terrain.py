@@ -29,6 +29,8 @@ Algorithm:
   2. Window: bounding box of the boundary + `dem.buffer_m`, clipped to the DEM extent but always
      covering the boundary; the grid is aligned to the source cell edges. Resampling to
      `dem.work_grid_m` cells by averaging (`Resampling.average`, nodata left out).
+     Two experimental warnings only: isolated source cells before averaging, and repeated
+     elevations in both directions on the working grid before smoothing.
   3. Normalised Gaussian smoothing with standard deviation `dem.smoothing_sigma_m` on the valid
      cells only: G(z·m) / G(m), m = valid.
   4. Slope %: |∇z| · 100 on the smoothed grid.
@@ -66,7 +68,7 @@ from pathlib import Path
 
 import numpy as np
 from affine import Affine
-from scipy.ndimage import distance_transform_edt, gaussian_filter, minimum_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter, maximum_filter, minimum_filter
 
 import common as k
 
@@ -274,8 +276,78 @@ def _edge_coverage(weight, source, target, ratio, starts=(0, 0), info=None, avg=
                 avg[i, j] = (dy @ np.nan_to_num(info[si, rips_j]) @ dx) / cell_area
 
 
-def source_mean(ds, tr, shape_hw, crs, *, with_coverage=False):
-    """Same missing-data handling of the source before averaging; the covered share is separate."""
+def source_spikes(z, axes, boundary):
+    """Experiment: a peak or pit must clear all eight neighbours by more than 0.5 m and
+    twice their elevation range. This screens for gross steps, not survey accuracy.
+    Only complete 3 × 3 windows inside the land count. None means none could be checked."""
+    (x0, dx), (y0, dy) = axes
+    ring = np.ones((3, 3), bool)
+    ring[1, 1] = False
+    checked = count = 0
+    largest, location = 0., None
+    # Bound the temporary arrays even for a fine source. Adjacent tiles share the two
+    # rows/columns needed to check each centre once, including along tile seams.
+    size = 512
+    for i in range(0, z.shape[0]-2, size):
+        for j in range(0, z.shape[1]-2, size):
+            block = z[i:i+size+2, j:j+size+2]
+            local_axes = ((x0+j*dx, dx), (y0+i*dy, dy))
+            valid = k.middle_mask(boundary, block.shape, local_axes) & np.isfinite(block)
+            complete = minimum_filter(valid, size=3, mode="constant", cval=0)
+            checked += int(complete.sum())
+            if not complete.any():
+                continue
+            values = np.where(valid, block, 0.)
+            low = minimum_filter(values, footprint=ring)
+            high = maximum_filter(values, footprint=ring)
+            gap = np.maximum(values-high, low-values)
+            flagged = complete & (gap > np.maximum(0.5, 2*(high-low)))
+            count += int(flagged.sum())
+            if flagged.any():
+                r, c = np.unravel_index(np.where(flagged, gap, 0.).argmax(), gap.shape)
+                if gap[r, c] > largest:
+                    largest = float(gap[r, c])
+                    location = [float(x0+(j+int(c))*dx), float(y0+(i+int(r))*dy)]
+    if not checked:
+        return None
+    return dict(checked_count=checked, count=count, max_gap_m=largest, max_gap_xy=location)
+
+
+def working_grid_repeats(raw, inside, ratio):
+    """Experimental sign of copied blocks. In each direction require at least 100 pairs,
+    80% exact repeats and at least three lines with three or more changes across at least
+    three elevations. A rounded survey can also repeat. Interpolation can erase the pattern.
+    None means too few pairs."""
+    def direction(z, mask, coverage):
+        pairs = changes = lines = 0
+        for row, land, share in zip(z, mask, coverage):
+            valid = land & (share == 1.) & np.isfinite(row)
+            adjacent = valid[1:] & valid[:-1]
+            transitions = adjacent & (row[1:] != row[:-1])
+            changed = int(np.count_nonzero(transitions))
+            pairs += int(adjacent.sum())
+            changes += changed
+            if changed >= 3:
+                # A line can cross a single winding terrace edge many times. Look for
+                # a third elevation beyond the two on either side of the first change.
+                first = transitions.argmax()
+                lines += int(np.any(valid & (row != row[first]) & (row != row[first+1])))
+        return dict(pairs_count=pairs, equal_share=1-changes/pairs if pairs else None,
+                    lines_with_three_changes_and_three_levels=lines)
+
+    horizontal = direction(raw, inside, ratio)
+    vertical = direction(raw.T, inside.T, ratio.T)
+    both = (horizontal, vertical)
+    repeated = None
+    if all(d["pairs_count"] >= 100 for d in both):
+        repeated = all(d["equal_share"] >= 0.8 and d["lines_with_three_changes_and_three_levels"] >= 3
+                       for d in both)
+    return dict(horizontal=horizontal, vertical=vertical, possible_upsampling=repeated)
+
+
+def source_mean(ds, tr, shape_hw, crs, *, with_coverage=False, check_spikes_in=None):
+    """Average valid elevations, optionally returning coverage. With a boundary for the
+    spike check, return the average, coverage and source diagnostics from the same read."""
     from rasterio.windows import Window
     # North-up grids in the same CRS. Only the needed part is read.
     i, j = ds.index(*(tr @ (0, 0)))
@@ -284,9 +356,13 @@ def source_mean(ds, tr, shape_hw, crs, *, with_coverage=False):
     v, u = min(ds.height, v+2), min(ds.width, u+2)
     if i >= v or j >= u:
         empty_value = np.full(shape_hw, np.nan)
+        if check_spikes_in is not None:
+            return empty_value, np.zeros(shape_hw), None
         return (empty_value, np.zeros(shape_hw)) if with_coverage else empty_value
     win = Window(j, i, u-j, v-i)
     info = k.valid_values(ds, win)
+    if check_spikes_in is not None:
+        spikes = source_spikes(info, k.grid_axes(ds.transform, win=win), check_spikes_in)
     source = dict(src_transform=ds.window_transform(win), src_crs=ds.crs)
     avg = resample(info, tr, shape_hw, crs, src_nodata=np.nan, **source)
     # If the target grid reaches far beyond the source, the averaging can drop the outermost
@@ -296,6 +372,8 @@ def source_mean(ds, tr, shape_hw, crs, *, with_coverage=False):
     # The part of a cell outside the source edge is missing too.
     ratio = share(np.isfinite(info).astype(float), ds.bounds, tr, shape_hw, crs,
                       original=ds.transform, starts=(i, j), info=info, avg=avg, **source)
+    if check_spikes_in is not None:
+        return avg, ratio, spikes
     return (avg, ratio) if with_coverage else avg
 
 
@@ -697,17 +775,19 @@ def main(argv=None):
                                          "Check the CRS and the coordinate order.")
         # (2) Window and averaging resampling to the working grid.
         tr, shape_hw = work_grid(tuple(ds.bounds), source_cell_xy, boundary.bounds, buffer_m_val, cell)
-        raw, ratio = source_mean(ds, tr, shape_hw, crs, with_coverage=True)
+        raw, ratio, spikes = source_mean(ds, tr, shape_hw, crs, check_spikes_in=boundary)
         source_type = ds.dtypes[0]
+
+    inside = k.rasterize_it(boundary, k.Surface(raw, tr, crs))
+    if not inside.any():
+        k.exit_with(k.CODE_BAD_INPUT, "Error: project.boundary: no working grid cell lies inside the "
+                                     "boundary.")
+    repeats = working_grid_repeats(raw, inside, ratio)
 
     # (3) Normalised Gaussian smoothing, (4) slope.
     smoothed = normalized_gauss(raw, sigma / cell)
     surface = k.Surface(smoothed, tr, crs)
     slope = 100.0 * surface.slope
-    inside = k.rasterize_it(boundary, surface)
-    if not inside.any():
-        k.exit_with(k.CODE_BAD_INPUT, "Error: project.boundary: no working grid cell lies inside the "
-                                     "boundary.")
 
     # (5) Coverage, (6) noise estimate, elevation and slope statistics inside the boundary.
     valid = inside & np.isfinite(smoothed)
@@ -768,6 +848,18 @@ def main(argv=None):
                       f"source area: {k.number(source_coverage['valid_fraction'], 6)}, "
                       f"dem.min_coverage_share = {k.number(min_cover, 6)} (T-56).")
     warning = []
+    if spikes and spikes["count"]:
+        x, y = spikes["max_gap_xy"]
+        features = "isolated peak or pit" if spikes["count"] == 1 else "isolated peaks or pits"
+        warning.append(
+            f"The source DEM has {spikes['count']} {features} before averaging. "
+            f"The largest step is about {spikes['max_gap_m']:.2f} m from the closest of eight neighbouring elevations. "
+            f"Check the ground at x = {x:.2f}, y = {y:.2f} ({crs}) against the source survey.")
+    if repeats["possible_upsampling"]:
+        warning.append(
+            "Elevations repeat in blocks in both directions on the working grid before smoothing. "
+            "A coarser grid may have been copied to smaller cells. Check the native survey grid "
+            "before relying on fine detail.")
     # The older field measures bounding boxes only. Gaps inside the grid are measured separately.
     strip_zone, coverage = buffer_coverage(ratio, inside, cell, buffer_m_val, sigma, grid=True)
     if strip_zone["requested_outer_count"] is None:
@@ -826,6 +918,8 @@ def main(argv=None):
         "source_coverage": source_coverage,
         "buffer_coverage_share": strip_zone,
         "noise_std_m": noise,
+        "source_spikes": spikes,
+        "working_grid_repeats": repeats,
         "statistics": statistics,
         "reference": ref,
         "boundary_preparation": boundary_prep,
