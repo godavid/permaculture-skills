@@ -648,6 +648,20 @@ class TerrainAndRuns(unittest.TestCase):
         self.assertEqual(limited_meta["nominal_median_piece_m"], 1.75)
         np.testing.assert_array_equal(trees, tree_index)
 
+        # The one pass is long enough. A larger budget needs the longer of the two row sections as well.
+        compact = dict(limited, fewest_rip_pieces=True)
+        inputs(dict(self.k, plans=[self.k["plans"][0], compact]))
+        _, one, fixed, info = pattern(self.t, compact, shapely.Polygon(), strip_spacing=0.)
+        self.assertEqual(info["eligible_piece_count"], 4)
+        self.assertEqual(info["nominal_piece_count"], 1)
+        self.assertTrue(info["fewest_rip_pieces"])
+        np.testing.assert_allclose(one[0], chain(self.t, self.t.z, line(9, 19, 5500016.5)))
+        np.testing.assert_array_equal(fixed, tree_index)
+        _, two, _, info = pattern(self.t, dict(compact, rip_budget_m=17.), shapely.Polygon(), strip_spacing=0.)
+        self.assertEqual(info["nominal_piece_count"], 2)
+        np.testing.assert_allclose(two[0], chain(self.t, self.t.z, line(17, 22)))
+        np.testing.assert_allclose(two[1], chain(self.t, self.t.z, line(8, 20, 5500016.5)))
+
         pyogrio.write_dataframe(row_line.drop(columns=["rip_length_m"]), path_of, layer="rows")
         with self.assertRaisesRegex(ValueError, "rip_length_m"):
             pattern(self.t, plan, shapely.Polygon(), width_value=.4)
@@ -815,6 +829,30 @@ class TerrainAndRuns(unittest.TestCase):
         self.assertEqual(m["nominal_subsoiling_m"], line.length)
         self.assertEqual(m["nominal_shortest_piece_m"], line.length)
         self.assertEqual(m["nominal_median_piece_m"], line.length)
+
+    def test_fewest_rip_pieces_requires_an_explicit_budget_and_boolean(self):
+        base = self.k["plans"][0]
+        for options in (dict(fewest_rip_pieces=True), dict(fewest_rip_pieces=False),
+                        *(dict(rip_budget_m=1., fewest_rip_pieces=x) for x in ("true", None, 1, []))):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "fewest_rip_pieces"):
+                inputs(dict(self.k, plans=[base, dict(self.p, **options)]))
+
+    def test_fewest_rip_pieces_uses_the_longest_after_skips_and_keeps_input_order(self):
+        from plan import centre_pieces
+
+        def piece(name, length):
+            return name, LineString([(0., 0.), (length, 0.)])
+
+        parts = [piece("first", 4.), piece("second", 4.), piece("long", 8.)]
+        for budget, names, lengths in ((8., ["long"], [8.]), (9., ["first", "long"], [3., 6.]),
+                                       (12., ["first", "long"], [4., 8.]),
+                                       (16., ["first", "second", "long"], [4., 4., 8.])):
+            with self.subTest(budget=budget):
+                kept = centre_pieces(parts, budget, "test", fewest=True)
+                self.assertEqual([row for row, _ in kept], names)
+                np.testing.assert_allclose([g.length for _, g in kept], lengths)
+        with self.assertRaisesRegex(ValueError, "only"):
+            centre_pieces(parts, 16.1, "test", fewest=True)
 
     def test_rip_budget_requires_a_positive_length_and_treatment(self):
         base = self.k["plans"][0]

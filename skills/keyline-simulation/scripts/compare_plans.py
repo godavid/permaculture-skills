@@ -41,7 +41,7 @@ EMPTY_PORES = {"moist": 0.5, "wet": 0.1}    # share of the pores that can still 
 MAX_CELLS = 30_000
 
 
-def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None):
+def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None, fewest_rip_pieces=False):
     """The simulator's task for one design folder. Paths are relative to that folder."""
     plan = json.loads((folder / "result" / "plan.json").read_text(encoding="utf-8"))
     if plan["sketch"] or not plan["plans"]:
@@ -69,6 +69,8 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
     third = minutes * 20
     rains = {"storm": {"role": "search", "starts": "2000-01-01T00:00:00Z", "source": "design storm, invented",
                        "rain": [[third, rain_mm / 6], [third, rain_mm * 2 / 3], [third, rain_mm / 6]]}}
+    if type(fewest_rip_pieces) is not bool or (fewest_rip_pieces and rip_budget_m is None):
+        raise ValueError("--fewest-rip-pieces needs --rip-budget-m.")
     if rip_budget_m is not None:
         simulate.number(rip_budget_m, "rip_budget_m", .001)
     plans = [{"id": "untreated", "subsoiling": "none"}]
@@ -92,6 +94,8 @@ def task(folder, soil, rain_mm, minutes, *, sensitivity=False, rip_budget_m=None
                     raise ValueError(f"{files}/{name} differs from result/plan.json. Copy the run again.")
         if rip_budget_m is not None:
             item["rip_budget_m"] = rip_budget_m
+            if fewest_rip_pieces:
+                item["fewest_rip_pieces"] = True
         plans.append(item)
     titles = {p["id"]: p["title"] + ("" if p["ok"] else " (draft)") for p in plan["plans"]}
     return {"version": 1, "terrain": terrain, "states": states, "rains": rains, "plans": plans,
@@ -216,7 +220,19 @@ def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None, states=
                      "of rain on those catchments enters the land." if outer else
                      "The model assumes no inflow from outside. Actual runoff from upslope is unknown.")
     lines.append("")
-    if rip_budget_m is not None:
+    rules = {p.get("fewest_rip_pieces", False) for p in outcome["plans"] if p is not base}
+    if len(rules) > 1:
+        raise ValueError("Use the same ripping rule on every treated plan in this comparison.")
+    if True in rules:
+        if rip_budget_m is None:
+            raise ValueError("Fewest pieces needs a fixed length.")
+        lines += [f"**Fixed length:** each treated plan uses {metres(rip_budget_m)} m of ripping. "
+                  "Tree positions stay fixed. Turns, travel time and the number of passes can differ.", "",
+                  "**Fewest pieces.** After breaks and skips the model takes the longest pieces first "
+                  "until they can cover the budget. It keeps the same fraction around the centre of each "
+                  "selected piece. This can concentrate ripping in one part of the field. "
+                  "The choice uses length alone, before fitting and water tests.", ""]
+    elif rip_budget_m is not None:
         lines += [f"**Fixed length:** each treated plan uses {metres(rip_budget_m)} m of ripping. "
                   "After breaks and skips, the model keeps the same fraction around the centre of each "
                   "eligible stretch of that plan. Tree positions stay fixed. This compares length only. "
@@ -368,6 +384,8 @@ def main(argv=None):
     ap.add_argument("--maps", action="store_true", help="also write GeoTIFF maps per plan")
     ap.add_argument("--rip-budget-m", type=float,
                     help="compare a fixed total length of ripping in metres on each treated plan")
+    ap.add_argument("--fewest-rip-pieces", action="store_true",
+                    help="allocate --rip-budget-m to as few eligible pieces as possible, longest first")
     ap.add_argument("--sensitivity", action="store_true",
                     help="also test the slot alone and both ripping effects off (three times as many cases)")
     ap.add_argument("--out", type=Path, required=True, help="new folder for the results")
@@ -380,7 +398,8 @@ def main(argv=None):
             raise ValueError(f"{a.folder} is not an output folder of make_plan (result/plan.json is missing).")
         if out.exists():
             raise FileExistsError(f"The target already exists, give a new folder: {out}")
-        k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity, rip_budget_m=a.rip_budget_m)
+        k, titles = task(a.folder, a.soil, a.rain, a.minutes, sensitivity=a.sensitivity,
+                         rip_budget_m=a.rip_budget_m, fewest_rip_pieces=a.fewest_rip_pieces)
         os.chdir(a.folder)    # the task's paths are relative to the design folder
         note = fit_grid(k)
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison

@@ -194,7 +194,8 @@ def inputs(k):
     machines = set()
     for p in k["plans"]:
         keys_list(p, ("id", "subsoiling"),
-                ("rows", "tree_spacing_m", "passes", "delta_m", "metrics", "earthwork_metrics", "skip", "rip_budget_m"))
+                ("rows", "tree_spacing_m", "passes", "delta_m", "metrics", "earthwork_metrics", "skip",
+                 "rip_budget_m", "fewest_rip_pieces"))
         title(p["id"])
         if p["id"] in plans:
             raise ValueError("Duplicate plan id.")
@@ -208,6 +209,8 @@ def inputs(k):
             raise ValueError("Tree rows need tree_spacing_m; the geometry check (metrics) needs rows.")
         if "rows" in p:
             number(p["tree_spacing_m"], "tree_spacing_m", 1e-3)
+        if "fewest_rip_pieces" in p and ("rip_budget_m" not in p or type(p["fewest_rip_pieces"]) is not bool):
+            raise ValueError("fewest_rip_pieces must be a boolean and needs rip_budget_m.")
         if "rip_budget_m" in p:
             number(p["rip_budget_m"], "rip_budget_m", .001)
             if not plans:
@@ -375,13 +378,28 @@ def soil_side_offset(f):
         raise ValueError("The smallest side offset does not match that of the chosen places.")
 
 
-def centre_pieces(parts, budget, ident):
+def centre_pieces(parts, budget, ident, *, fewest=False):
     """Allocate one budget across rows and passes, after all breaks and skips."""
     length = math.fsum(g.length for _, g in parts)
     if budget > length + 1e-8:
         raise ValueError(f"{ident}: only {length:.6f} m is available for {budget:g} m of ripping.")
     if budget >= length:
         return parts
+    if fewest:
+        # No other n pieces can cover more than the n longest. Ties keep input order.
+        lengths = [g.length for _, g in parts]
+        order = sorted(range(len(parts)), key=lengths.__getitem__, reverse=True)
+        lo, hi = 1, len(parts)
+        while lo < hi:
+            n = (lo + hi) // 2
+            if math.fsum(lengths[i] for i in order[:n]) + 1e-8 >= budget:
+                hi = n
+            else:
+                lo = n + 1
+        parts = [parts[i] for i in sorted(order[:lo])]
+        length = math.fsum(g.length for _, g in parts)
+        if budget >= length:
+            return parts
     margin = (1 - budget / length) / 2
     result = []
     for row_id, g in parts:
@@ -490,7 +508,8 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
             pieces = [row_line.geometry] if skip_it is None else shapely.get_parts(row_line.geometry.difference(skip_it))
             parts.extend((row_line.id, g) for g in pieces if not g.is_empty and g.length > 1e-7)
     if "rip_budget_m" in p:
-        parts = centre_pieces(parts, p["rip_budget_m"], p["id"])
+        eligible = len(parts)
+        parts = centre_pieces(parts, p["rip_budget_m"], p["id"], fewest=p.get("fewest_rip_pieces", False))
     piece_lengths = []
     for row_id, g in parts:
         length = g.length
@@ -541,6 +560,8 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
         raise ValueError("The number of tree positions differs from the geometry check.")
     if "rip_budget_m" in p:
         budget = p["rip_budget_m"]
+        if p.get("fewest_rip_pieces"):
+            meta.update(fewest_rip_pieces=True, eligible_piece_count=eligible)
         if abs(meta["subsoiling_m"] - budget) > min(.001, budget * 1e-5):
             raise ValueError(f"{p['id']}: the measured strips total {meta['subsoiling_m']:.6f} m after fitting. "
                              f"Choose another ripping length instead of {budget:g} m.")

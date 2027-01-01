@@ -60,6 +60,12 @@ same fraction from the middle of every eligible stretch. Tree positions stay fix
 are for comparison only and cannot be selected for verification. The same length can still take
 different amounts of work in the field.
 
+If many pieces become too short to use, compare that run with a second one using the same length,
+soil and storm. Add `--fewest-rip-pieces` alongside `--rip-budget-m`. This version takes the
+longest available pieces first and trims only those selected. Check the shortest piece, the spread
+of infiltration and the flow off the site. Fewer pieces may concentrate the work in one place.
+Neither comparison gives a driving or ripping route.
+
 Report any change of sign and any difference with both effects off. When `rain.md` lists new flow
 along a ripped strip, identify the plan and soil state and ask where that water goes. A smaller peak
 at the field outlet does not settle whether the receiving ground can take the flow.
