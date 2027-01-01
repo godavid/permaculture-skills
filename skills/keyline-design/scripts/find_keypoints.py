@@ -403,6 +403,36 @@ def check_windows(sz, s_c, p, usable):
     return results
 
 
+def local_drop(sz, station, s_c, L, r_max, floor, usable):
+    """Largest fitted drop near a significant A, for a field comparison only."""
+    if sz["internal_gap"] or sz["s_mouth"] is None:
+        return None
+    s, z = sz["s"], sz["z"]
+
+    def fall(i, j):
+        # Positive downhill. Centre the samples to keep the fit independent of the datum.
+        x, y = s[i:j], z[i:j]
+        q = x - x.mean()
+        return -float(q @ (y - y.mean()) / (q @ q))
+
+    options = []
+    # Two A points must be at least L apart. Stay within half that distance of this one.
+    for i in range(s.searchsorted(station - L / 2), s.searchsorted(station + L / 2, "right")):
+        x = float(s[i])
+        if not (s_c < x < sz["s_mouth"] - L and is_significant(sz, x, L, r_max, floor)):
+            continue
+        lo, hi = s.searchsorted(x - L - 1e-9), s.searchsorted(x + L + 1e-9, "right")
+        if i - lo < 2 or hi - i < 3:  # at least three measured heights per fit, including x
+            continue
+        above, below = fall(lo, i + 1), fall(i, hi)
+        if above > 0 and above > below:
+            options.append((above - below, -abs(x - station), -x, above, below))
+    for _, _, neg_s, above, below in sorted(options, reverse=True):
+        if usable(-neg_s):
+            return dict(s_m=-neg_s, window_m=L, above_pct=100 * above, below_pct=100 * below)
+    return None
+
+
 def cut_through(sz, level):
     """First s where the profile drops to the level or below (from the valley head); else None."""
     z = sz["z"]
@@ -878,6 +908,14 @@ def process_valley(f, vid, line, ridges, ridge_profiles, section_cache, p, bound
                                     lower_end, workable, p, excluded_strip)
             return flags["on_workable_area"] and not flags["at_mouth"]
         summary_data["A_windows"] = check_windows(sz, s_c, p, usable)
+        drops = {}
+        for a in profile_breaks:
+            if a["significant"] and a["on_workable_area"] and not a["at_mouth"]:
+                drop = local_drop(sz, a["s_m"], s_c, p["L"], p["r_max"], floor, usable)
+                if drop is not None:
+                    drops[a["id"]] = drop
+        if drops:
+            summary_data["A_local_drops"] = drops
     # Step 02 writes a vertex at each routed cell centre. The uphill extension is a
     # heuristic trace and may cross to a different flow path.
     routed_centres = set(line.coords)

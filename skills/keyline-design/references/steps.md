@@ -131,6 +131,14 @@ another CRS; it is reprojected and written to `project.boundary`).
   station means none passed. A null list means there is a gap inside the measured profile. The check
   is omitted without a workable area or for a valley with an exception for a named A point in
   excluded land. An exception in another valley does not affect the check.
+- A gradual flattening can put the smallest slope ratio downhill of the largest change in slope.
+  For each significant, usable A, `A_local_drops` compares samples within half a gradient window.
+  Each sample must pass the original ratio and noise tests, lie below C, clear the mouth by both
+  the configured distance and one window, and be on workable land. Fit a straight line to the
+  heights on each side (at least three samples per fit). Report the largest positive decrease
+  from a downhill slope, breaking ties by proximity to A and then by the uphill station.
+  The same gaps and exceptions as for `A_windows` disable this check. The map shows the result
+  under the selected valley profile. Use it to check the ground. It never selects or moves A.
 
 ### 04 `draw_guidelines`: keylines and guidelines
 
