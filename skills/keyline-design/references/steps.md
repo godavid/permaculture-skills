@@ -270,16 +270,32 @@ on the drawing. `unavailable` means the check could not run. The gaps use the no
 even with `--movement`. Check the gaps again after moving stakes on site. Passing the minimum gap does
 not prove that a machine can make the turns. No trial changes the issued stakes.
 
+After step 09, use `--row-allowance <m>` to test a horizontal placement error of at most that many metres
+per stake. A positive value needs at least two selected rows, including a bundle row, and at least one row
+with its own stakes. Zero (the default) leaves the report unchanged. With a positive value, read
+`row_allowance_m` in the report and `row_allowance` alongside the nominal `row_clearance` on each measured
+trial. Each allowance conflict gives the step 07 `minimum_m` and the required `limit_m`. Add the allowance
+once per row with its own stakes in the pair (zero, one or two times). Both gaps are still measured at
+the nominal positions. A shortfall counts only if it exceeds 0.000001 m, as in step 07.
+
+Each point on a straight span moves by a weighted average of its two end displacements, so it moves at most
+the allowance. The gap can shrink by at most the sum for the two rows. This assumes all other rows stay on
+the drawing, even where a guideline coincides. It measures no field errors on those rows. The bound covers
+row gaps alone and gives no guarantee for turns, crossings or repeated positions. `--movement` still applies
+only to the joint search.
+
 If straight spans break a minimum gap, look for a `row_gaps` trial. It keeps the issued positions, adds a
 vertex of greatest deviation on each affected span and checks the gaps again. It then tries removing each
 extra point in reverse station order per row. It leaves at least 0.5 m or the requested `--minimum-spacing`,
 whichever is larger, on either side of each new point. `added_chainages_m` gives distances along the drawing
-from the first stake of each affected row. There is no trial if these splits cannot clear every gap.
-This is a check of gaps alone. Read the deviations, crossings and repeated positions separately. The search
-can miss a better split and gives no guarantee under movement of the stakes.
+from the first stake of each affected row. With `--row-allowance`, the search uses the raised gaps both
+to add and to remove points. It offers no trial if the original drawing already falls short for a conflicting
+pair or if these splits cannot clear every gap. Other splits may still work. Read the deviations, crossings
+and repeated positions separately.
 
 ```bash
 bash <skill>/scripts/run.sh check_stake_spans --config keyline.toml --tolerance 0.3 --target spans.json
+bash <skill>/scripts/run.sh check_stake_spans --config keyline.toml --tolerance 0.3 --row-allowance 0.1 --target gaps.json
 ```
 
 **`check_ridge_flow`** (experimental) measures where lines fall from their own valley towards a verified ridge.

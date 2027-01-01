@@ -2,11 +2,13 @@
 import argparse
 from collections import defaultdict
 import csv
+from functools import partial
 from hashlib import sha256
 import heapq
 import json
 import math
 from pathlib import Path
+import sys
 
 import numpy as np
 import shapely
@@ -335,7 +337,8 @@ def fill_row_gaps(lines, first, check, tolerance, lower):
     return trial, added
 
 
-def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=None, *, row_check=None):
+def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=None, *,
+               row_check=None, allowance_check=None):
     segments, variants_list = {}, {}
     if radius is not None and (elapsed is None or not 0 < radius < tolerance):
         raise ValueError("The position uncertainty test needs --together and a positive radius below the tolerance.")
@@ -404,7 +407,7 @@ def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=
                     raise ArithmeticError("The search left out an original stake.")
                 variants_list[title][n] = total_sum(g, *point_item(g), paths[n], tolerance, stash[n])
     if row_check:
-        split = fill_row_gaps(lines, variants_list["original"], row_check, tolerance, lower)
+        split = fill_row_gaps(lines, variants_list["original"], allowance_check or row_check, tolerance, lower)
         if split:
             variants_list["row_gaps"], added = split
     for mode, row_line in variants_list.items():
@@ -426,8 +429,11 @@ def measure_it(lines, tolerance, lower=None, elapsed=None, place="peak", radius=
             encounters=displacements(original, pairs, tolerance), lines=m)
         if row_check:
             data_items[mode]["row_clearance"] = row_check(geom_info)
+        if allowance_check:
+            data_items[mode]["row_allowance"] = allowance_check(geom_info)
         if mode == "row_gaps":
-            if data_items[mode]["row_clearance"].get("conflicts") != []:
+            target = "row_allowance" if allowance_check else "row_clearance"
+            if data_items[mode][target].get("conflicts") != []:
                 raise ArithmeticError("The measured gaps differ from the trial.")
             data_items[mode]["added_chainages_m"] = added
         if mode in together:
@@ -541,7 +547,10 @@ def _load(cfg, path_of, complete):
     return lines, ident, (row_line, row_ids)
 
 
-def verification(config, complete, tolerance, lower=None, elapsed=None, place="peak", radius=None):
+def verification(config, complete, tolerance, lower=None, elapsed=None, place="peak", radius=None, *,
+                 row_allowance=0.):
+    if type(row_allowance) not in (int, float) or not 0 <= row_allowance <= sys.float_info.max:
+        raise ValueError("--row-allowance must be finite and nonnegative.")
     ident = sha256(config.read_bytes()).hexdigest()
     cfg = k.load_config(config)
     k.check_project_crs(cfg)
@@ -560,18 +569,27 @@ def verification(config, complete, tolerance, lower=None, elapsed=None, place="p
     if sha256(config.read_bytes()).hexdigest() != ident:
         raise ValueError("The configuration has changed.")
     limits = stake_clearance.limits(cfg, rows)
+    if row_allowance:
+        if limits is None or len(rows) < 2 or not staked:
+            raise ValueError("--row-allowance needs step 09 and two selected rows, including a bundle row "
+                             "and at least one row with its own stakes.")
+        if not math.isfinite(limits[0] + 2.*row_allowance):
+            raise ValueError("--row-allowance is too large for the row gap check.")
 
-    def row_check(trial):
+    def row_check(trial, *, allowance=0.):
         # Never replace a row by the stakes of a nearby guideline. Keep every
         # row without its own stake list at its original geometry.
         try:
-            return stake_clearance.check(rows, limits, {i: trial[i] for i in staked})
+            return stake_clearance.check(rows, limits, {i: trial[i] for i in staked}, allowance=allowance)
         except ValueError as error:
             # Some trials are self-intersecting. Keep the other diagnostics.
             return {"unavailable": str(error)}
 
     assessment = measure_it(lines, tolerance, lower, elapsed, place, radius,
-                            row_check=row_check if limits is not None else None)
+                            row_check=row_check if limits is not None else None,
+                            allowance_check=partial(row_check, allowance=row_allowance) if row_allowance else None)
+    if row_allowance:
+        assessment["row_allowance_m"] = row_allowance
     return dict(config_sha256=ident, files_sha256=files_list, complete=complete, **assessment)
 
 
@@ -586,11 +604,14 @@ def main(argv=None):
                    help="Joint intersection pairing for the two searches. Time limit per solver (s).")
     p.add_argument("--movement", type=float, metavar="M",
                    help="Possible horizontal shift of the points (m). The joint search then runs only with this.")
+    p.add_argument("--row-allowance", type=float, default=0., metavar="M",
+                   help="Extra gap (m) per row with its own stakes after step 09. Independent of --movement.")
     p.add_argument("--target", type=Path, required=True, help="New JSON file. Not a stakeout sheet.")
     a = p.parse_args(argv)
     try:
         k.file_paths(k.load_config(a.config), sources=(a.target,))
-        info = verification(a.config, not a.guidelines, a.tolerance, a.minimum_spacing, a.together, a.candidates, a.movement)
+        info = verification(a.config, not a.guidelines, a.tolerance, a.minimum_spacing, a.together, a.candidates,
+                            a.movement, row_allowance=a.row_allowance)
         text_value = json.dumps(info, ensure_ascii=False, indent=2, allow_nan=False)
         with a.target.open("x", encoding="utf-8") as f:
             f.write(text_value+"\n")
@@ -615,6 +636,12 @@ def main(argv=None):
             elif gap:
                 print(f"  Straight connections on {gap['staked_rows']} of {gap['rows']} rows. "
                       f"Row pairs below their minimum gap: {len(gap['conflicts'])}.")
+            allowed = v.get("row_allowance")
+            if allowed and "unavailable" in allowed:
+                print(f"  Cannot check row allowance: {allowed['unavailable']}")
+            elif allowed:
+                print(f"  Row pairs below the limit with a {a.row_allowance} m allowance per staked row: "
+                      f"{len(allowed['conflicts'])}.")
     except (ValueError, OSError, KeyError, TypeError, csv.Error, ArithmeticError) as error:
         k.exit_with(k.CODE_BAD_INPUT, f"Error: the stake spacing check failed. {error}")
 

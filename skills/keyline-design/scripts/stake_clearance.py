@@ -54,9 +54,10 @@ def _spans(line, other, cutoff):
     return (np.flatnonzero(shapely.distance(parts, other) < cutoff) + 1).tolist()
 
 
-def check(rows, limits, chords):
-    """Check all selected rows with the (radius, limit) pair from limits and explicit k=0 chords."""
+def check(rows, limits, chords, *, allowance=0.):
+    """Check selected rows, reserving the allowance once per row with explicit k=0 chords."""
     radius, limit = limits
+    radius += 2.*allowance
     ids = list(map(str, rows["id"]))
     if rows["id"].isna().any() or any(not s.strip() for s in ids) or len(set(ids)) != len(ids):
         raise ValueError("Selected rows need unique, nonempty ids.")
@@ -85,11 +86,15 @@ def check(rows, limits, chords):
             if a >= b:
                 continue
             minimum = limit(i, int(j))
-            cutoff = minimum - 1e-6  # Same numerical allowance as step 07.
+            required = minimum + allowance * ((a in chords) + (b in chords))
+            cutoff = required - 1e-6  # Same numerical allowance as step 07.
             distance = actual[i].distance(actual[j])
             if distance < cutoff:
-                conflicts.append(dict(a=a, b=b, limit_m=minimum, planned_m=planned[i].distance(planned[j]),
-                                      chords_m=distance, a_spans=_spans(chords.get(a), actual[j], cutoff),
-                                      b_spans=_spans(chords.get(b), actual[i], cutoff)))
+                pair = dict(a=a, b=b, limit_m=required, planned_m=planned[i].distance(planned[j]),
+                            chords_m=distance, a_spans=_spans(chords.get(a), actual[j], cutoff),
+                            b_spans=_spans(chords.get(b), actual[i], cutoff))
+                if allowance:
+                    pair["minimum_m"] = minimum
+                conflicts.append(pair)
     conflicts.sort(key=lambda pair: (pair["a"], pair["b"]))
     return dict(rows=len(rows), staked_rows=len(chords), conflicts=conflicts)
