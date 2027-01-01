@@ -199,7 +199,7 @@ SCHEMA = {
     "stakeout": {
         "stake_points": ("Point", {"line_id": "str", "seq_no": "int", "x": "float", "y": "float",
                                  "z_dem_m": "float", "z_plan_m": "float", "type_name": "str",
-                                 "verification": "str"}),
+                                 "verification": "str", "chainage_m": "float"}),
         "baselines": ("LineString", {"block_id": "str", "direction_deg": "float",
                                        "length_m": "float"}),
         "field_deviations": ("Point", {"line_id": "str", "seq_no": "int",
