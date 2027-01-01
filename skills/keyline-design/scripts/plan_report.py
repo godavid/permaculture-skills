@@ -352,6 +352,10 @@ def compare(plans, subsoiling, limit, limits_changed, wind=None):
                lambda p: f"{p['steep_m'] / p['measured_m']:.0%} of the length"),
               ("Leads water to a valley (falls more than 0.3%)",
                lambda p: f"{p['to_valley_m'] / p['measured_m']:.0%} of the length")]
+    if any("free_width_m" in p["layout"] for p in plans):
+        fields.append(("Narrowest space on the drawing",
+                       lambda p: f"{p['layout']['free_width_m']:.3f} m between protected strips"
+                       if p["layout"].get("free_width_m") is not None else "no nearby pair"))
     if subsoiling:
         fields = [f for f in fields if f[0] != "Trees"]
     wind_note = ""

@@ -213,6 +213,9 @@ def variant(a):
         raise ValueError("With --direction-band, also give --direction-weight.")
     if a.metrics_only and (a.local or a.direction_weight or any(v is not None for v in parameters.values())):
         raise ValueError("With --metrics-only the tree row geometry cannot change.")
+    if (not math.isfinite(a.pass_row_setback) or a.pass_row_setback < 0
+            or a.pass_row_setback and (a.metrics_only or a.pass_spacing is None)):
+        raise ValueError("--pass-row-setback needs a non-negative length, a new variant and --pass-spacing.")
     if a.pass_curve_cut and (a.metrics_only or a.pass_spacing is None):
         raise ValueError("--pass-curve-cut needs a new variant and --pass-spacing.")
     if a.pass_smoothing and (a.point_pattern or a.metrics_only or a.pass_spacing is None):
@@ -350,17 +353,20 @@ def variant(a):
                                     (10,) if a.metrics_only else STEPS,
                                     skip=skip, curve_cut=a.pass_curve_cut,
                                     original_buffer=a.metrics_only, smoothing=a.pass_smoothing,
-                                    end_stub=a.pass_end_stub,
+                                    end_stub=a.pass_end_stub, row_setback=a.pass_row_setback,
                                     continuous=not a.metrics_only and not a.point_pattern)
         if a.denser is not None:
             import divide_passes
             denser_skipped = {}
             dense = draw_passes.design_it(rows, workable, forbidden, a.denser_pass_spacing, cfg, STEPS,
                                      skip=denser_skipped, curve_cut=a.pass_curve_cut,
-                                     smoothing=a.pass_smoothing, end_stub=a.pass_end_stub, continuous=True)
+                                     smoothing=a.pass_smoothing, end_stub=a.pass_end_stub,
+                                     row_setback=a.pass_row_setback, continuous=True)
             passes, info = divide_passes.bisect(dem, cfg, boundary, workable.difference(forbidden), passes, dense, a.denser)
             verification["pass_spacing_pair"] = dict(info, denser_skipped=denser_skipped)
         if a.gap is not None:
+            if a.pass_row_setback and a.gap < p.machine_width / 2 + a.pass_row_setback - 1e-9:
+                raise ValueError("--gap must leave room for half the machine and --pass-row-setback.")
             import fill_gaps
             passes, verification["gap"] = fill_gaps.fill_gaps(
                 rows, passes, workable, forbidden, dem, cfg, a.pass_spacing, gap_m=a.gap,
@@ -371,6 +377,10 @@ def variant(a):
         elevation_check(dem, passes, p.step)
         if not passes.within(workable).all() or passes.intersects(forbidden).any():
             raise ValueError("A pass leaves the workable area, or crosses an exclusion or a headland.")
+        if a.pass_row_setback:
+            clearance = p.machine_width / 2 + a.pass_row_setback
+            if shapely.STRtree(rows.geometry).query(passes.geometry, predicate="dwithin", distance=clearance-1e-6).size:
+                raise ValueError("A pass leaves too little room beside a protected row.")
         pass_curves = curves(passes, p.r_machine)
         verification["continuous_curve"]["passes"] = check_curves.measure_it(passes, p.r_machine, STEPS)
         breadth = float(passes.distance(workable.difference(forbidden).boundary).min())
@@ -383,6 +393,8 @@ def variant(a):
                                  "end_stub_max_m": a.pass_end_stub,
                                  "curve_cut": a.pass_curve_cut, "smoothing": a.pass_smoothing, "skip": skip,
                                  **pass_metrics(cfg, dem, passes)}
+        if a.pass_row_setback:
+            verification["passes"]["row_setback_m"] = a.pass_row_setback
         inputs["passes.gpkg"] = k.file_hash(file_path)
         verification["pass_report_sha256"] = hashlib.sha256(
             (path_of.report_dir / "passes.json").read_bytes()).hexdigest()
@@ -414,6 +426,8 @@ def main(argv=None):
     ap.add_argument("--trim-end-bends", action="store_true",
                     help="with --new-turn-area, try cutting one tight bend near a row end")
     ap.add_argument("--pass-spacing", type=float, help="spacing of the inter-row passes in metres")
+    ap.add_argument("--pass-row-setback", type=float, default=0.,
+                    help="extra metres between each row centre and the edge of the machine on inter-row passes")
     ap.add_argument("--denser", choices=("upper", "lower"),
                     help="subsoil more densely where the upslope path is shorter (upper) or longer (lower)")
     ap.add_argument("--denser-pass-spacing", type=float, help="smaller pass spacing for the chosen row spacings, metres")

@@ -138,3 +138,26 @@ def test_the_two_ends_cannot_cut_into_each_other():
     log = {}
     assert m.cut_end_stub(g, 12., .05, log).is_empty
     assert log["end_stub"]["length_m"] == pytest.approx(g.length)
+
+
+def test_protect_both_rows_without_changing_pass_spacing(project):
+    p = project("b")
+    p.cfg["equipment"]["max_width_m"]["value"] = 4
+    p.cfg["pattern"]["row_spacing_m"]["value"] = 20
+    rows = row_pair(LineString([(0, 0), (240, 0)]))
+    rows.loc[1, "geometry"] = LineString([(0, 20), (240, 20)])
+    args = (rows, box(-5, -5, 245, 30), box(300, 300, 310, 310), 4, p.cfg)
+    assert len(m.design_it(*args)) == 5
+    keep = m.design_it(*args, row_setback=3.5, smoothing=True, continuous=True)
+    assert sorted(g.centroid.y for g in keep.geometry) == pytest.approx([6, 10, 14])
+    assert len(m.design_it(*args, row_setback=8)) == 1
+    for value in (-1, float("nan"), True, 8.01):
+        with pytest.raises(ValueError, match="setback"):
+            m.design_it(*args, row_setback=value)
+
+
+def test_pass_row_setback_flag_requires_new_passes(project):
+    p = project("b")
+    for options in ([], ["--pass-spacing", 5, "--metrics-only"]):
+        assert run_it(p, "draw_variant", "--target", "test", "--tree-spacing", 5,
+                      "--pass-row-setback", 1, *options) == 1

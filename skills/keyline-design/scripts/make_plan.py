@@ -75,7 +75,7 @@ def number(site, name, default, low, high):
 def answers(site):
     """The user's answers completed with defaults, and a sentence for every default."""
     known = {"name", "boundary", "terrain", "use", "machine", "avoid", "row_spacing_m",
-             "tree_spacing_m", "rip_between_rows_m", "wind_from", "expert"}
+             "tree_spacing_m", "row_setback_m", "rip_between_rows_m", "wind_from", "expert"}
     if not isinstance(site, dict) or set(site) - known:
         raise SiteError("Unknown field in the site file: " + ", ".join(sorted(set(site) - known))
                         if isinstance(site, dict) else "The site file must be a JSON object.")
@@ -88,10 +88,12 @@ def answers(site):
     if not isinstance(use, str) or use not in SPACING:
         raise SiteError(f'"use" must be one of: {", ".join(SPACING)}.')
     why = [] if site.get("use") else ["Use was not given: planned as silvopasture (trees with grazing)."]
+    setback = number(site, "row_setback_m", 0., 0, 100)
     machine = site.get("machine")
     if machine == "none":
         width, radius = HAND
-        why.append(f"No machine: rows only need {width:g} m of clearance.")
+        why.append(f"No machine: allow {width:g} m to pass on foot." if setback else
+                   f"No machine: rows only need {width:g} m of clearance.")
     elif machine is None:
         width, radius = MACHINES[use]
         why.append(f"Machine was not given: assumed {width:g} m wide with a {radius:g} m turning radius. "
@@ -108,7 +110,7 @@ def answers(site):
         raise SiteError('"machine" must be {"width_m": …, "turning_radius_m": …} or "none".')
     spacing = number(site, "row_spacing_m", None, 1, 200)
     if spacing is None:
-        gap = 0.5 if use == "subsoiling" else 1.0
+        gap = max(2 * setback, 0.5 if use == "subsoiling" else 1.0)
         spacing = max(1, round(SPACING[use] / width)) * width + gap
         why.append(f"Row spacing was not given: {spacing:g} m, a whole number of {width:g} m machine passes plus {gap:g} m.")
     if spacing < width + 0.5:
@@ -123,8 +125,13 @@ def answers(site):
     between = number(site, "rip_between_rows_m", None, 0.5, 100)
     wind = number(site, "wind_from", None, 0., 360.)
     name = "".join(c for c in str(site.get("name") or "My land") if c.isprintable()).strip()
-    return dict(name=name or "My land", use=use, width=width, radius=radius,
-                spacing=spacing, trees=trees, between=between, wind_from=wind), why
+    a = dict(name=name or "My land", use=use, width=width, radius=radius,
+             spacing=spacing, trees=trees, between=between, wind_from=wind)
+    if setback:
+        a["row_setback_m"] = setback
+        why.append(f"Leave {setback:g} m clear from each row centre. Allowing {width:g} m to pass "
+                   f"requires at least {required_gap(a):g} m between centres. Check the route and turns separately.")
+    return a, why
 
 
 # --- terrain, boundary and what to avoid ----------------------------------------------------
@@ -566,20 +573,24 @@ STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smoo
           "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
 
 
-def bundle_gap(width, spacing, tolerance):
-    """Clamp the preferred gap to the drawing limits for this spacing."""
+def required_gap(a):
+    return a["width"] + 2 * a.get("row_setback_m", 0.)
+
+
+def bundle_gap(a, spacing, tolerance):
+    """Cap the preference, never the room needed by the machine and the rows."""
     if (isinstance(tolerance, bool) or not isinstance(tolerance, (float, int))
             or not math.isfinite(tolerance) or tolerance < 0):
         raise SiteError("metrics.row_spacing_tol_m must be a finite, non-negative number.")
-    preferred = max(width + 0.5, spacing / 2)
+    preferred = max(a["width"] + 0.5, spacing / 2)
     # The drawer rejects impossible spacings per plan. The wider plan may still fit.
-    return max(width, min(preferred, spacing - tolerance))
+    return max(required_gap(a), min(preferred, spacing - tolerance))
 
 
 def plan_settings(project, a, rule, style, spacing):
     """Everything in which one plan differs from the project's configuration."""
     tolerance = project.config["metrics"]["row_spacing_tol_m"]["value"]
-    changes = {"bundle__wedge_min_spacing_m": bundle_gap(a["width"], spacing, tolerance), **rule, **STYLES[style][0]}
+    changes = {"bundle__wedge_min_spacing_m": bundle_gap(a, spacing, tolerance), **rule, **STYLES[style][0]}
     changes = {k: v for k, v in changes.items() if k.replace("__", ".") not in project.fixed}
     return changes
 
@@ -603,6 +614,8 @@ def draw(project, a, family, rule, style):
         command += ["--row-spacing", spacing]
     if a["between"]:
         command += ["--pass-spacing", a["between"], "--pass-curve-cut", "--pass-smoothing"]
+        if a.get("row_setback_m"):
+            command += ["--pass-row-setback", a["row_setback_m"]]
     try:
         project.run("draw_variant", *command, allowed=(0, 2), config=config, log=f"plan-{name}")
         s = json.loads((project.folder / f"plans/{name}/summary.json").read_text(encoding="utf-8"))
@@ -785,10 +798,19 @@ def draw_all(project, a, workers):
             results.extend(j.result() for j in jobs)
 
     with ThreadPoolExecutor(workers) as pool:
-        family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
+        if a.get("row_setback_m") and k.value(project.config, "bundle.wedge_min_spacing_m") > (
+                a["spacing"] - k.value(project.config, "metrics.row_spacing_tol_m") + 1e-9):
+            reason = "The target minus tolerance cannot fit the minimum spacing between protected rows."
+            results.extend(dict(id=f, family=f, ok=False, error=reason, skip_reason=reason) for f in ("long", "water"))
+        else:
+            family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
         initial = best(results)
         leader = recommend(initial)[0]
-        family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), CUT_FOR_WATER)})
+        # When only the wider spacing fits, there may be no earlier drawing to copy.
+        fixed_flag = ("bundle.water_rule_flag_only" in project.fixed
+                      and k.value(project.config, "bundle.water_rule_flag_only"))
+        fallback = RUN_THROUGH if fixed_flag else CUT_FOR_WATER
+        family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), fallback)})
     water = next((r for r in initial if r["family"] == "water"), None)
     if (water and (not water["ok"] or water["risk_share"] > 0) and "guidelines.skew_pct" not in project.fixed
             and k.value(project.config, "guidelines.skew_pct") == 0
@@ -1030,6 +1052,18 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
     if out.exists() and any(out.iterdir()):
         raise SiteError(f"The output folder is not empty: {out}. Choose a new one.")
     project = Project(out)
+    settings = expert.get("settings", {})
+    tolerance = settings.get("metrics.row_spacing_tol_m", project.config["metrics"]["row_spacing_tol_m"]["value"])
+    base_gap = bundle_gap(a, a["spacing"], tolerance)
+    if "row_setback_m" in a:
+        needed = required_gap(a)
+        maximum = a["spacing"] + a["width"] - tolerance
+        if needed > maximum + 1e-9:
+            raise SiteError(f"Even the wider plan cannot leave {needed:g} m between row centres. "
+                            "Increase row_spacing_m or check row_setback_m and the spacing tolerance.")
+        key = "bundle.wedge_min_spacing_m"
+        if number(settings, key, needed, 0, maximum + 1e-9) < needed - 1e-9:
+            raise SiteError(f"{key} must allow at least {needed:g} m for the machine and both setbacks.")
     planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     data = out / "data"
     data.mkdir(parents=True)
@@ -1058,14 +1092,12 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
                            knowledge_base="references", decision_log_dir=".").items():
         project.set(f"project.{key}", value)
-    settings = expert.get("settings", {})
-    tolerance = settings.get("metrics.row_spacing_tol_m", project.config["metrics"]["row_spacing_tol_m"]["value"])
     for key, value in {"pattern.row_spacing_m": a["spacing"], "equipment.max_width_m": a["width"],
                        "equipment.min_turning_radius_m": a["radius"],
                        "bundle.separate_tree_row_and_rip": True, "bundle.water_rule_flag_only": True,
                        "bundle.no_headland_beside_foreign_row": True,
                        "bundle.foreign_spacing_in_bundle_build": True,
-                       "bundle.wedge_min_spacing_m": bundle_gap(a["width"], a["spacing"], tolerance)}.items():
+                       "bundle.wedge_min_spacing_m": base_gap}.items():
         project.set(key, value)
     if sketch:
         grid = 10.0
@@ -1134,6 +1166,11 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
         choice, text = recommend(plans)
         for plan in plans:
             plan["risk_text"] = risk_text(plan["risk_share"])
+            if a.get("row_setback_m"):
+                closest = plan["layout"]["closest_m"]
+                if plan["ok"] and closest is not None and closest < required_gap(a) - 1e-6:
+                    raise SiteError(f"{plan['id']}: the measured gap leaves too little room beside a protected row.")
+                plan["layout"]["free_width_m"] = None if closest is None else max(0., closest - 2 * a["row_setback_m"])
             if plan.get("approach_trim_m"):
                 project.reasons.append(f"For {plan['id']} we removed another {plan['approach_trim_m']:,.1f} m of "
                                        "rows to keep headland approaches clear. Check the new ends on site.")
