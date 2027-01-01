@@ -38,6 +38,26 @@ def smooth(g, radius, *, continuous=False):
         line = shapely.LineString(base + w[:, None] * (point_item-base))
         if line.is_simple and not m.tight_curves(line, radius, continuous=continuous):
             return line
+    # On a round bend the filter can pull the shoulders in as much as the apex.
+    # For one short fault try flattening just the apex towards the local chord.
+    if continuous and len(errors) == 1:
+        a, b = errors[0]
+        mid = (a + b) / 2
+        if b - a <= 2 * radius and radius <= mid <= g.length - radius:
+            left, centre, right = shapely.get_coordinates(g.interpolate([mid - radius, mid, mid + radius]))
+            chord = shapely.LineString([left, right])
+            foot = chord.interpolate(chord.project(shapely.Point(centre)))
+            shift = np.array(foot.coords[0]) - centre
+            depth = np.linalg.norm(shift)
+            ramp = (1 + np.cos(np.pi * np.minimum(abs(place - mid) / radius, 1.))) / 2
+            keep = (ramp > 0.) | np.isin(place, peak)
+            for fraction in (.01, .02, .03, .04, .05):
+                distance = fraction * radius
+                if distance > min(.5, depth):
+                    break
+                line = shapely.LineString((base + ramp[:, None] * (distance / depth) * shift)[keep])
+                if all(v.is_simple and not m.tight_curves(v, radius, continuous=True) for v in (line, k._round_geom(line))):
+                    return line
     # If no trial works, the fault stays visible in the mandatory curve test of the whole plan.
     return g
 
