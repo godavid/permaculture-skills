@@ -137,9 +137,12 @@ def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
 
 
-def test_risk_is_stated():
-    text = m.recommend([plan("long", 1000, 0.6), plan("water", 900, 0.12)])[1]
-    assert "60%" in text and "12%" in text and "do not rip" in text
+@pytest.mark.parametrize("risk, shown", [
+    (0.12, "12.0%"), (0.247, "24.7%"), (0.24999, "under 25%"), (0.25, "25.0%"), (0.0001, "under 0.1%")])
+def test_risk_is_stated(risk, shown):
+    choice, text = m.recommend([plan("long", 1000, 0.6), plan("water", 900, risk)])
+    assert choice == "water" and "60.0%" in text and shown in text and "do not rip" in text
+    assert "do not rip" not in m.recommend([plan("long", 1000, 0)])[1]
 
 
 def trial(name, length, risk, *problems):
@@ -283,6 +286,13 @@ def test_whole_run(tmp_path):
     assert any("edge of the working grid" in w for w in prepared["warning"])
     assert set(prepared["warning"]) <= set(s["warnings"])
     assert {a["id"] for a in s["attempts"] if a["kept"]} == {p["id"] for p in s["plans"]}
+    gap, = (p for p in s["plans"] if p["family"] == "gap")
+    assert gap["ok"] and gap["risk_share"] <= m.TOO_RISKY
+    lines = gpd.read_file(out / "result" / "gap-plan.gpkg", layer="rows").geometry.tolist()
+    assert len(lines) == gap["rows"] >= 2
+    closest = min(a.distance(b) for i, a in enumerate(lines) for b in lines[i + 1:])
+    assert closest >= 23.5
+    assert closest == pytest.approx(gap["layout"]["closest_m"])
     chosen = next(p for p in s["plans"] if p["id"] == s["recommended"])
     assert chosen["ok"] and chosen["min_radius_m"] >= 4
     # Every published row lies on the land, in both the phone file and the GIS file.
