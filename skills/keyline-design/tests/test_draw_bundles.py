@@ -540,7 +540,9 @@ def test_between_samples_keeps_both_ends_of_each_gap_in_order():
         (0, 1), (2, 3), (4, 4), (5, 6), (7, 8)]
 
 
-def test_exclusion_inside_a_foreign_conflict_preserves_l1_end(project):
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("location, extra_turn", [(.5, False), (1.2, False), (1.85, True)])
+def test_first_obstacle_decides_whether_a_foreign_conflict_needs_a_turn(project, reverse, location, extra_turn):
     p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
     P = draw_bundles.parameters(p.cfg)
     line = k.level_geom(LineString([(-200, 250), (200, 250)]))
@@ -549,15 +551,25 @@ def test_exclusion_inside_a_foreign_conflict_preserves_l1_end(project):
     base = draw_bundles.Status(1.6 * P.step)
     x, y = xy[0]
     base.add_to([LineString([(x, y-80), (x, y+80)])], [])
-    hole = box(x+.4*P.step, y-2, x+.6*P.step, y+2)
+    if reverse:
+        line = shapely.reverse(line)
+    centre = x + location * P.step
+    hole = box(centre - .05, y-2, centre + .05, y+2)
     field = k.level_geom(box(-220, 10, 220, 490))
+
     def layout(area):
         ctx = draw_bundles.Environment(p.surface, area, [], P)
         rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [base, draw_bundles.Status(P.tight, foreign=False)], [])
-        assert len(rows) == len(turns) == 1
-        return rows[0], turns[0]
+        assert len(rows) == 1
+        return rows[0], turns
 
-    assert layout(field.difference(hole)) == layout(field)
+    plain, original = layout(field)
+    row, turns = layout(field.difference(hole))
+    assert len(original) == 1 and len(turns) == 1 + int(extra_turn)
+    if extra_turn:
+        assert plain.length - row.length == pytest.approx(P.turn_area, abs=P.step)
+    else:
+        assert (row, turns) == (plain, original)
 
 
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])

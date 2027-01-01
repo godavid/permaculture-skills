@@ -603,13 +603,21 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
             collision[idx] |= a.conflict(points[idx])
     n_s = len(s)
 
-    def end_turn(i):
+    def end_turn(i, last_free):
         """Whether the run end beyond which sample point i lies needs a headland (L1): not if a row
         of another bundle closes the run there (and no headland does); it does at the workable area
         boundary, at the end of the line, and on hitting a headland or a row of the same bundle."""
-        if not P.l1 or i < 0 or i >= n_s or not is_inside[i]:
+        if not P.l1 or i < 0 or i >= n_s or not is_inside[i] or not collision_id[i] or collision_fs[i]:
             return True
-        return not (collision_id[i] and not collision_fs[i])
+        # The next station conflicts with a foreign row. If the approach already
+        # leaves the field before reaching that row's clearance, allow for a turn.
+        approach = substring(v, s[last_free], s[i])
+        if ctx.workable.covers(approach):
+            return False
+        outside = shapely.get_coordinates(approach.difference(ctx.workable))
+        first = shapely.line_locate_point(approach, shapely.points(outside)).min()
+        boundary = approach.interpolate(first)
+        return not any(a.foreign and a.conflict_detail([boundary])[0][0] for a in states)
 
     mark_it("conflict", int((is_inside & collision).sum()))
     lab[is_inside & collision] = 1
@@ -631,8 +639,8 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
         a, b = s[i0], s[i1]
         fut = (s >= a) & (s <= b)
         # a headland for each end (without L1, on both ends)
-        turn_a = P.turn_area if end_turn(i0 - 1) else 0.0
-        turn_b = P.turn_area if end_turn(i1 + 1) else 0.0
+        turn_a = P.turn_area if end_turn(i0 - 1, i0) else 0.0
+        turn_b = P.turn_area if end_turn(i1 + 1, i1) else 0.0
         if b - a < turn_a + turn_b + P.min_row:
             mark_it("short_run", int(fut.sum()))
             lab[fut] = 2
