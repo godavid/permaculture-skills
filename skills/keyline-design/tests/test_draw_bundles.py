@@ -501,8 +501,35 @@ def test_between_samples_uses_the_actual_trace():
         line = LineString([(0, 0), (5, height), (10, 0)])
         xy = np.array([line.coords[0], line.coords[-1]])
         inside = np.ones(2, dtype=bool)
-        draw_bundles._split_crossings(field, line, np.array([0., line.length]), xy, inside)
-        assert inside.tolist() == [True, not split]
+        runs = list(draw_bundles._free_runs(field, line, np.array([0., line.length]), xy, inside))
+        assert runs == ([(0, 0), (1, 1)] if split else [(0, 1)])
+
+
+def test_between_samples_keeps_both_ends_of_each_gap_in_order():
+    x = np.arange(9, dtype=float)
+    xy = np.column_stack((x, x*0))
+    field = box(-1, -1, 9, 1).difference(shapely.union_all(
+        [box(v + .45, -.5, v + .55, .5) for v in (1, 3, 4, 6)]))
+    free = np.ones(len(x), dtype=bool)
+    assert list(draw_bundles._free_runs(field, LineString(xy), x, xy, free)) == [
+        (0, 1), (2, 3), (4, 4), (5, 6), (7, 8)]
+
+
+def test_exclusion_inside_a_foreign_conflict_preserves_l1_end(project):
+    p = project("b", config={"bundle.no_headland_beside_foreign_row": True})
+    P = draw_bundles.parameters(p.cfg)
+    line = k.level_geom(LineString([(-200, 250), (200, 250)]))
+    _, xy = k.resample_again(line, P.step)
+    # The first two samples already conflict with a foreign row. The third is free.
+    base = draw_bundles.Status(1.6 * P.step)
+    x, y = xy[0]
+    base.add_to([LineString([(x, y-80), (x, y+80)])], [])
+    hole = box(x+.4*P.step, y-2, x+.6*P.step, y+2)
+    field = k.level_geom(box(-220, 10, 220, 490)).difference(hole)
+    ctx = draw_bundles.Environment(p.surface, field, [], P)
+    rows, turns, _ = draw_bundles.evaluate_row(ctx, [line], [base, draw_bundles.Status(P.tight, foreign=False)], [])
+    assert len(rows) == len(turns) == 1
+    assert rows[0].bounds[0] == pytest.approx(xy[2, 0], abs=.001)
 
 
 @pytest.mark.parametrize("l1, expected_beside_foreign", [(False, 2), (True, 0)])

@@ -525,27 +525,32 @@ def evaluate_row(ctx, parents, states, labels, previous=None, rips=None, ends=No
     return rows, turn_areas, trimmed
 
 
-def _split_crossings(workable, v, s, p, inside):
-    """Break sampled runs that leave the field between stations, including on the approach to a turn."""
+def _free_runs(workable, v, s, p, free):
+    """Split free runs at excursions between stations, retaining collisions at both ends."""
+    runs = k.runs(free)
     if workable.covers(v):
+        yield from runs
         return
     xy = shapely.get_coordinates(v)
     at = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
-    runs = k.runs(inside)
-    while runs:
-        a, b = runs.pop()
-        if b <= a:
-            continue
-        # Keep the vertices between stations. A chord can miss an excursion or cut a corner.
-        i, j = np.searchsorted(at, [s[a], s[b]])
-        trace = LineString(np.vstack((p[a], xy[i:j], p[b])))
-        if workable.covers(trace):
-            continue
-        if b == a + 1:
-            inside[b] = False
-        else:
-            middle = (a + b) // 2
-            runs.extend(((a, middle), (middle, b)))
+    for start, end in runs:
+        stack = [(start, end)]
+        while stack:
+            a, b = stack.pop()
+            if b <= a:
+                continue
+            # Keep the vertices. A chord can miss an excursion or cut a corner.
+            i, j = np.searchsorted(at, [s[a], s[b]])
+            trace = LineString(np.vstack((p[a], xy[i:j], p[b])))
+            if workable.covers(trace):
+                continue
+            if b == a + 1:
+                yield start, a
+                start = b
+            else:
+                middle = (a + b) // 2
+                stack.extend(((middle, b), (a, middle)))  # left half first
+        yield start, end
 
 
 def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=None, ends=None):
@@ -554,7 +559,6 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
     is_inside = shapely.contains_xy(ctx.workable, p[:, 0], p[:, 1])
     if is_inside.sum() * P.step < P.min_row:
         return None
-    _split_crossings(ctx.workable, v, s, p, is_inside)
     lab = np.zeros(len(s), dtype=np.int8)
     points = shapely.points(p)
     collision = np.zeros(len(p), dtype=bool)
@@ -598,7 +602,7 @@ def _evaluate_parent(ctx, v, states, rows, turn_areas, mark_it, previous, rips=N
     # with a separate rip: the side of a bad valley crossing that slopes towards the valley (over the
     # whole parent line); with `bundle.water_rule_flag_only` there is no forbidden side
     v_forbidden = toward_valley_forbidden(ctx, v, s, z) if P.fs and not P.flag_only else None
-    for i0, i1 in k.runs(is_inside & ~collision):
+    for i0, i1 in _free_runs(ctx.workable, v, s, p, is_inside & ~collision):
         a, b = s[i0], s[i1]
         fut = (s >= a) & (s <= b)
         # a headland for each end (without L1, on both ends)
