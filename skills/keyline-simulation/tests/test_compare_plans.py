@@ -117,6 +117,7 @@ def test_rain_report_measures_the_fitted_strip_on_the_water_grid(tmp_path, monke
     assert c.main([str(path), "--soil", "loam", "--sensitivity", "--out", "rain", *budget]) == 0
     text = (path / "rain/rain.md").read_text(encoding="utf-8")
     assert "The grid covers 4.0 m²" in text
+    assert "| Highest 5-minute average outflow |" in text
     assert "assumes no inflow from outside" in text
     assert text.count("## Modelled rip pieces") == 1
     assert text.count("| No ripping | 0 m | 0 | – | – |") == 1

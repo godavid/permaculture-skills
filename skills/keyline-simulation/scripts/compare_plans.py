@@ -162,7 +162,7 @@ def _treated(case, state, area):
 
 
 def _outflows(plans, base, titles, runs, states, area):
-    lines = ["| Run | Plan | Treated area | Left the land | Change vs no ripping | Highest outflow |",
+    lines = ["| Run | Plan | Treated area | Left the land | Change vs no ripping | Highest 5-minute average outflow |",
              "|---|---|---:|---:|---:|---:|"]
     for key, label in runs:
         state = states[key.split(".")[0]] if states is not None else None
