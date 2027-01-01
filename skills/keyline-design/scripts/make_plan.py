@@ -359,7 +359,6 @@ def choose_threshold(project, expert):
 def choose_keypoints(project, expert):
     points = project.layer("base/keypoint.gpkg", "keypoint_candidates")
     valleys = project.layer("base/landform.gpkg", "valley_main_lines")
-    limit = project.config["keypoint"]["a_significant_r_max"]["value"]
     if "keypoints" in expert:
         chosen = list(expert["keypoints"])
         project.reasons.append("Keypoints set by the expert: " + ", ".join(chosen) + ".")
@@ -367,7 +366,7 @@ def choose_keypoints(project, expert):
         chosen = []
         for valley in valleys.sort_values("catchment_m2", ascending=False).itertuples():
             mine = points[(points.valley_id == valley.id) & (points.type_name == "A")]
-            good = mine[(mine.ratio_r <= limit) & (mine.at_mouth == 0) & (mine.on_workable_area == 1)]
+            good = mine[(mine.significant == 1) & (mine.at_mouth == 0) & (mine.on_workable_area == 1)]
             if valley.length_m < MIN_VALLEY_M:
                 project.reasons.append(f"{valley.id}: {valley.length_m:.0f} m long, too short for its own keyline.")
             elif good.empty:
