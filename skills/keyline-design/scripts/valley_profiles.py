@@ -83,10 +83,11 @@ def _chart(runs, marks, description):
     return "".join(svg) + "</svg></div>"
 
 
-def profiles(points, samples, step_m) -> str:
-    """One self-contained disclosure per selected valley. Neither table needs geometry."""
+def profiles(points, samples, step_m, valleys=()) -> str:
+    """One self-contained disclosure per selected valley, using the extended step 03 axes."""
     if points is None or points.empty:
         return ""
+    ends = {v["valley_id"]: v["length_m"] + v.get("valley_head_extension_m", 0) for v in valleys}
     by_valley = {}
     if samples is not None and not samples.empty:
         selected = samples[samples.valley_id.isin(points.valley_id)]
@@ -118,6 +119,10 @@ def profiles(points, samples, step_m) -> str:
             note = "Distance and elevation use different scales. Values are rounded to 0.1 m."
             if first[0] > 0:
                 note += f" The first measured height is {first[0]:.1f} m from the head. The upper reach is missing."
+            # The step 03 JSON rounds both lengths to four decimal places.
+            if ends.get(valley, 0) > last[0] + 0.001:
+                note += (f" The last measured height is {last[0]:.1f} m from the head."
+                         f" The lower reach is missing up to {ends[valley]:.1f} m.")
             if gaps:
                 note += " Gaps in the samples are left open."
             if sum(map(len, runs)) == 1:

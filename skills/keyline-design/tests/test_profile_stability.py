@@ -1,9 +1,12 @@
 """Step 03 on synthetic valleys with the same measured upper reaches."""
+import json
+
 import numpy as np
 from shapely.geometry import LineString
 
 import common as k
 from conftest import local_grid, run_it, write_flow, write_raster, write_ridge_lines, write_valley_lines
+from valley_profiles import profiles as render_profiles
 
 
 def test_upper_break_survives_extension_nodata_and_valley_order(project):
@@ -34,6 +37,10 @@ def test_upper_break_survives_extension_nodata_and_valley_order(project):
         a = candidates[candidates.type_name == "A"]
         if measured < 100:
             assert a.empty  # Too little measured length for two 50 m windows.
+        else:
+            valleys = json.loads((p.path_of.report_dir / "03-keypoints.json").read_text(encoding="utf-8"))["valleys"]
+            chart = render_profiles(a, profiles, 2, valleys)
+            assert ("lower reach is missing" in chart) == (measured < length)
         found = []
         for r in a[a.ratio_r <= 0.85].itertuples():
             axis, north = k.local_coords(r.geometry.x, r.geometry.y)

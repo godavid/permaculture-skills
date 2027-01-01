@@ -22,6 +22,15 @@ def test_first_sample_below_the_head_discloses_missing_heights():
     assert "upper reach is missing" not in profiles(peak, data.assign(s_m=[0, 2, 4]), 2)
 
 
+def test_tail_includes_head_extension_and_allows_for_json_rounding():
+    peak = points(("V1", "V1-A1", "A", 8, 100))
+    data = samples(("V1", 0, 102), ("V1", 8, 100), ("V1", 10, 99))
+    valley = dict(valley_id="V1", length_m=10, valley_head_extension_m=4)
+    assert "lower reach is missing up to 14.0 m" in profiles(peak, data, 2, [valley])
+    valley.update(length_m=6.0001)
+    assert "lower reach is missing" not in profiles(peak, data, 2, [valley])
+
+
 def test_only_selected_valleys_at_actual_stations():
     data = samples(("V1", 85, 100), ("V2", 0, 999), ("V1", 5, 110), ("V1", 25, 102))
     # B is halfway between the last two irregularly spaced samples.

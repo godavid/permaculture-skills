@@ -218,8 +218,10 @@ def write(project, summary, drawings):
                                       encoding="utf-8")
     charts = ""
     if not summary["sketch"] and len(points):
+        report = project.folder / "base/report/03-keypoints.json"
+        valleys = json.loads(report.read_text(encoding="utf-8"))["valleys"]
         charts = profiles(points, project.layer("base/keypoint.gpkg", "valley_profiles"),
-                          float(k.value(project.config, "keypoint.profile_step_m")))
+                          float(k.value(project.config, "keypoint.profile_step_m")), valleys)
     html = page(summary, "".join(svg), width, height, charts, lists)
     (folder / "map.html").write_text(html, encoding="utf-8")
 

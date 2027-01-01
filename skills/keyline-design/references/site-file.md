@@ -113,8 +113,9 @@ Ripping risk combines steep stretches and stretches leading towards a valley, co
 ### Find places to check after rain
 
 Open a valley profile on the map page to see the selected keypoint against the measured heights.
-Distances start at the top of that profile. The vertical scale is stretched. Check the change of
-slope on site, especially where valleys meet.
+Distances start at the top of that profile. The vertical scale is stretched. The note below the
+chart flags missing heights at either end. Check the change of slope on site, especially where
+valleys meet.
 
 Purple rings on a passing drawing mark dips in a tree row. The working terrain must rise on both
 sides by at least 0.3% on average over half the slope window. At the default 15 m each way, this

@@ -832,6 +832,8 @@ def make(site_file, out, workers, terrain_source="auto"):
     out = Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         raise SiteError(f"The output folder is not empty: {out}. Choose a new one.")
+    project = Project(out)
+    planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     data = out / "data"
     data.mkdir(parents=True)
     shutil.copyfile(site_file, out / "site.json")
@@ -851,8 +853,6 @@ def make(site_file, out, workers, terrain_source="auto"):
     land = shapely.union_all(pyogrio.read_dataframe(data / "boundary.gpkg", layer="boundary").geometry.values)
     layers, avoided, unused = avoid_layers(site.get("avoid") or [], folder, data, crs, land)
 
-    project = Project(out)
-    planner = dict(planner_version(), defaults_sha256=project.defaults_sha256)
     project.reasons.extend(why)
     for key, value in dict(title=a["name"], crs=crs, dem="data/dem.tif", boundary="data/boundary.gpkg|boundary",
                            excluded_layers=layers, output_dir="base", raster_dir="raster",
