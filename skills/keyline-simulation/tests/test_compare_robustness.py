@@ -55,3 +55,28 @@ def test_no_comparison_without_all_controls():
     for omit in ([("b", "wet-none")], [(name, state + tag) for name in ("untreated", "a", "b")
                                         for state in c.EMPTY_PORES for tag in ("-slot", "-none")]):
         assert "Total infiltration among drawn plans" not in report((3, 3, 3, 3), (2, 2, 2, 2), omit=omit)
+
+
+def test_treated_area_distinguishes_skips_small_budgets_and_full_coverage():
+    state = dict(width_m=.4, multiplier=2, cross_section_m2=.01)
+    assert c._treated(dict(subsoiling_m=0), state, 100) == "0 m² (0.0%)"
+    assert c._treated(dict(subsoiling_m=.001), state, 100) == "<0.1 m² (<0.1%)"
+    assert c._treated(dict(subsoiling_m=250.00000000000003), state, 100) == "100.0 m² (100.0%)"
+    with pytest.raises(ValueError, match="exceeds"):
+        c._treated(dict(subsoiling_m=251), state, 100)
+
+
+@pytest.mark.parametrize("field", ["subsoiling_m", "outflow_m3", "width_m", "outer_m2", "area_m2"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_nonfinite_measurements_do_not_reach_the_report(field, bad):
+    state = dict(width_m=.4, multiplier=2, cross_section_m2=.01)
+    scores = dict(infiltration_m3=10, subsoiling_m=0, outflow_m3=2, lower_quarter_mm=0, cv=0, peak_l_s=0)
+    rows = dict(scores, subsoiling_m=10)
+    plans = [dict(id=name, cases={s + ".storm": data for s in c.EMPTY_PORES})
+             for name, data in (("untreated", scores), ("rows", rows))]
+    outcome = dict(area_m2=1000, outer_m2=0, cell_m=1, plans=plans)
+    for record in (outcome, state, rows):
+        if field in record:
+            record[field] = bad
+    with pytest.raises(ValueError, match=field):
+        c.table(outcome, {}, "loam", 40, 60, states=dict.fromkeys(c.EMPTY_PORES, state))

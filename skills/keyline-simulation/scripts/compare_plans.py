@@ -110,28 +110,112 @@ def _ranking(plans, titles, runs, control_ok):
     return lines
 
 
-def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
+def _area(m2):
+    return "<0.1 m²" if 0 < m2 < .1 else f"{m2:,.1f} m²"
+
+
+def _rip_pieces(plans, base, titles):
+    if any("nominal_piece_count" not in p for p in plans):
+        return []  # Earlier results have only the total length.
+
+    def metres(value):
+        if 0 < value < .001:
+            return "<0.001 m"
+        return f"{value:,.3f}".rstrip("0").rstrip(".") + " m"
+
+    lines = ["## Modelled rip pieces", "",
+             "Each piece follows a row or a pass between rows after breaks, skips and any length limit. "
+             "These are centreline lengths before the model fits strips to the grid. "
+             "The ends of pieces do not tell you where the machine turns, how many passes it makes "
+             "or how long the work takes.", "",
+             "| Plan | Nominal total | Pieces | Shortest | Median |", "|---|---:|---:|---:|---:|"]
+    for p in plans:
+        name = "No ripping" if p is base else titles.get(p["id"], p["id"])
+        count = p["nominal_piece_count"]
+        if type(count) is not int or count < 0:
+            raise ValueError("Invalid nominal_piece_count.")
+        total = simulate.number(p["nominal_subsoiling_m"], "nominal_subsoiling_m")
+        shortest = middle = "–"
+        if count:
+            shortest = metres(simulate.number(p["nominal_shortest_piece_m"], "nominal_shortest_piece_m"))
+            middle = metres(simulate.number(p["nominal_median_piece_m"], "nominal_median_piece_m"))
+        lines.append(f"| {name} | {metres(total)} | {count:,} | {shortest} | {middle} |")
+    return lines + [""]
+
+
+def _treated(case, state, area):
+    length = simulate.number(case["subsoiling_m"], "subsoiling_m")
+    if state is None:
+        return "–" if length else "0 m² (0.0%)"
+    width = simulate.number(state["width_m"], "width_m", 1e-6)
+    if not length or (state["multiplier"] == 1 and state["cross_section_m2"] == 0):
+        return "0 m² (0.0%)"
+    # strip_area returns the fitted cell intersections divided by width. The
+    # case sums those lengths, unlike the plan summary (maximum across widths).
+    covered = length * width
+    if covered > area and not math.isclose(covered, area, rel_tol=1e-12):
+        raise ValueError("The treated area exceeds the modelled land.")
+    covered = min(covered, area)
+    share = covered / area
+    percent = "<0.1%" if share < .001 else f"{share:.1%}"
+    return f"{_area(covered)} ({percent})"
+
+
+def _outflows(plans, base, titles, runs, states, area):
+    lines = ["| Run | Plan | Treated area | Left the land | Change vs no ripping | Highest 5-minute average outflow |",
+             "|---|---|---:|---:|---:|---:|"]
+    for key, label in runs:
+        state = states[key.split(".")[0]] if states is not None else None
+        reference = simulate.number(base["cases"][key]["outflow_m3"], "outflow_m3")
+        for plan in plans:
+            case = plan["cases"][key]
+            name = "No ripping" if plan is base else titles.get(plan["id"], plan["id"])
+            volume = simulate.number(case["outflow_m3"], "outflow_m3")
+            amount = "<1 m³" if volume and not round(volume) else f"{volume:,.0f} m³"
+            change = "–"
+            if plan is not base and round(reference) > 0:
+                delta = (volume - reference) / reference
+                if math.isfinite(100 * delta):
+                    change = f"{delta:+.1%}" if abs(delta) >= .0005 else "0.0%"
+            lines.append(f"| {label.capitalize()} | {name} | {_treated(case, state, area)} | "
+                         f"{amount} | {change} | {case['peak_l_s']:.0f} l/s |")
+    return lines
+
+
+def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None, states=None):
     def metres(value):
         if rip_budget_m is None:
             return f"{value:,.0f}"
         return f"{value:,.3f}".rstrip("0").rstrip(".")
 
-    area = outcome["area_m2"]
+    area = simulate.number(outcome["area_m2"], "area_m2")
+    if not area:
+        raise ValueError("The modelled area must be positive.")
     base = next(p for p in outcome["plans"] if p["id"] == "untreated")
     loads = {(p, rain) for source, p, rain in new_strips(outcome.get("log", [])) if source == base["id"]}
     lines = [f"# {rain_mm:g} mm of rain in {minutes:g} minutes on {soil}", "",
-             "A comparison between plans on a computer model. It is not a forecast of the water on this land.", ""]
+             "A comparison between plans on a computer model. It is not a forecast of the water on this land.", "",
+             f"The grid covers {_area(area)} of land."]
+    if "outer_m2" in outcome:
+        outer = simulate.number(outcome["outer_m2"], "outer_m2")
+        lines.append(f"The model also includes {_area(outer)} of outside catchments. Only the assumed share "
+                     "of rain on those catchments enters the land." if outer else
+                     "The model assumes no inflow from outside. Actual runoff from upslope is unknown.")
+    lines.append("")
     if rip_budget_m is not None:
         lines += [f"**Fixed length:** each treated plan uses {metres(rip_budget_m)} m of ripping. "
                   "After breaks and skips, the model keeps the same fraction around the centre of each "
                   "eligible stretch of that plan. Tree positions stay fixed. This compares length only. "
                   "Turns, travel time and the number of passes can differ.", ""]
+    lines += _rip_pieces(outcome["plans"], base, titles)
     ranking_cases, control_ok = {}, True
     for state in EMPTY_PORES:
         case = f"{state}.storm"
-        lines += [f"## {state.capitalize()} soil at the start", "",
-                  "| Plan | Soaked in | More than without ripping | Ripped length | Gain per km | Left the land | Driest quarter | Unevenness | Highest outflow |",
-                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        lines += [f"## {state.capitalize()} soil at the start", ""]
+        if states is not None:
+            lines += [f"The main run uses strips {states[state]['width_m']:g} m wide.", ""]
+        lines += ["| Plan | Soaked in | More than without ripping | Ripped length | Gain per km | Driest quarter | Unevenness |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
         for p in outcome["plans"]:
             c, b = p["cases"][case], base["cases"][case]
             more = c["infiltration_m3"] - b["infiltration_m3"]
@@ -142,11 +226,13 @@ def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
             per_km = f"{more * 1000 / length:+.2f} m³/km" if length > 0 else "–"
             name = "No ripping" if p is base else titles.get(p["id"], p["id"])
             lines.append(f"| {name} | {c['infiltration_m3'] / area * 1000:.1f} mm | "
-                         f"{gain} | {metres(length)} m | {per_km} | {c['outflow_m3']:.0f} m³ | "
-                         f"{c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} | {c['peak_l_s']:.0f} l/s |")
+                         f"{gain} | {metres(length)} m | {per_km} | {c['lower_quarter_mm']:.1f} mm | {c['cv']:.3f} |")
         lines.append("")
         slot, off = f"{state}-slot.storm", f"{state}-none.storm"
-        if all(slot in p["cases"] and off in p["cases"] for p in outcome["plans"]):
+        controls = all(slot in p["cases"] and off in p["cases"] for p in outcome["plans"])
+        runs = [(case, "main run"), (slot, "slot alone"), (off, "both effects off")]
+        lines += _outflows(outcome["plans"], base, titles, runs if controls else runs[:1], states, area) + [""]
+        if controls:
             ranking_cases[f"{state.capitalize()} soil, main run"] = case
             ranking_cases[f"{state.capitalize()} soil, slot alone"] = slot
             reversed_gain, failed_control = [], []
@@ -178,10 +264,9 @@ def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
                           "Check this comparison before using it.", ""]
         notes = []
         for p in outcome["plans"]:
-            runs = [label for key, label in ((case, "main run"), (slot, "slot alone"), (off, "both effects off"))
-                    if (p["id"], key) in loads]
-            if runs:
-                notes.append(f"- {titles.get(p['id'], p['id'])} ({', '.join(runs)})")
+            affected = [label for key, label in runs if (p["id"], key) in loads]
+            if affected:
+                notes.append(f"- {titles.get(p['id'], p['id'])} ({', '.join(affected)})")
         if notes:
             lines += ["### New flow along a ripped strip", "",
                       "Compared with untreated land, the model found flow in a strip where there was none before. "
@@ -196,8 +281,12 @@ def table(outcome, titles, soil, rain_mm, minutes, *, rip_budget_m=None):
         "**Gain per km** divides the change in water soaked in across the whole site by the kilometres actually "
         "ripped in the model. A plan with more ripping can gain more water in total but less per kilometre. "
         "A dash marks a missing comparison or a zero denominator.", "",
-        "In the main comparison, soil values are averages for the texture class; a ripped strip is 0.4 m wide, takes in "
-        "water twice as fast and carries it along its slot; no water comes from the land above; trees use no water. "
+        "**Treated area** shows how much of the grid the active strips cover after skips and any length limit. "
+        "The slot alone still counts. With both effects off the model treats no land.", "",
+        "**Change vs no ripping** compares the volume leaving the land with untreated land in the same run. "
+        "A negative value means less water left. A dash also applies when untreated outflow rounds to 0 m³.", "",
+        "In the main comparison, soil values are averages for the texture class. A ripped strip takes in "
+        "water twice as fast and carries it along its slot. Trees use no water. "
         "The stretches that the plan marks as \"do not rip\" are left unripped.", "",
         "A difference of a few percent between plans is within what these assumptions can move."]) + "\n"
 
@@ -283,7 +372,7 @@ def main(argv=None):
         with redirect_stdout(io.StringIO()):    # its search verdict does not apply to this comparison
             simulate.run_it(k, out, maps=a.maps)
         outcome = json.loads((out / "outcome.json").read_text(encoding="utf-8"))
-        text = table(outcome, titles, a.soil, a.rain, a.minutes, rip_budget_m=a.rip_budget_m)
+        text = table(outcome, titles, a.soil, a.rain, a.minutes, rip_budget_m=a.rip_budget_m, states=k["states"])
         if note:
             text += "\n" + note + "\n"
         (out / "rain.md").write_text(text, encoding="utf-8")

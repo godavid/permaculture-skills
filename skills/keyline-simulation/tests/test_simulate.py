@@ -626,6 +626,10 @@ class TerrainAndRuns(unittest.TestCase):
         self.assertEqual((len(strip_zone), len(tree_index[0]), meta["tree_count"]), (2, 5, 5))
         self.assertAlmostEqual(meta["subsoiling_m"], 10.)
         self.assertEqual(meta["length_m"]["rows"], 16.)
+        self.assertEqual(meta["nominal_subsoiling_m"], 10.)
+        self.assertEqual(meta["nominal_piece_count"], 2)
+        self.assertEqual(meta["nominal_shortest_piece_m"], 5.)
+        self.assertEqual(meta["nominal_median_piece_m"], 5.)
 
         # The mask leaves 2, 1 and 5 m of rips. A 12 m pass shares the same 10 m budget.
         skip = self.layer_name("skip", box(500008, 5500012, 500010, 5500013))
@@ -638,6 +642,10 @@ class TerrainAndRuns(unittest.TestCase):
             np.testing.assert_allclose(strip, chain(self.t, self.t.z, middle))
         self.assertEqual(limited_meta["length_m"], {"rows": 16., "passes": 12.})
         self.assertAlmostEqual(limited_meta["subsoiling_m"], 10.)
+        self.assertEqual(limited_meta["nominal_subsoiling_m"], 10.)
+        self.assertEqual(limited_meta["nominal_piece_count"], 4)
+        self.assertEqual(limited_meta["nominal_shortest_piece_m"], .5)
+        self.assertEqual(limited_meta["nominal_median_piece_m"], 1.75)
         np.testing.assert_array_equal(trees, tree_index)
 
         pyogrio.write_dataframe(row_line.drop(columns=["rip_length_m"]), path_of, layer="rows")
@@ -761,6 +769,13 @@ class TerrainAndRuns(unittest.TestCase):
         with self.assertRaises(ValueError):
             pattern(self.t, dict(full, rip_budget_m=14.01), shapely.Polygon())
         covered = self.layer_name("covered", box(500005, 5500012, 500023, 5500014))
+        for plan in (dict(self.p, skip=covered), dict(self.p, subsoiling="none")):
+            _, strips, _, empty = pattern(self.t, plan, shapely.Polygon())
+            self.assertEqual(strips, [])
+            self.assertEqual(empty["nominal_subsoiling_m"], 0.)
+            self.assertEqual(empty["nominal_piece_count"], 0)
+            self.assertIsNone(empty["nominal_shortest_piece_m"])
+            self.assertIsNone(empty["nominal_median_piece_m"])
         with self.assertRaises(ValueError):
             pattern(self.t, dict(full, skip=covered), shapely.Polygon())
         with self.assertRaises(ValueError):
@@ -788,6 +803,18 @@ class TerrainAndRuns(unittest.TestCase):
             pattern(self.t, passes, shapely.Polygon(), width_value=.4)
         _, _, _, m = pattern(self.t, dict(passes, rip_budget_m=8.), shapely.Polygon(), width_value=.4)
         self.assertAlmostEqual(m["subsoiling_m"], 8.)
+
+    def test_rip_budget_keeps_nominal_piece_lengths_before_strip_fitting(self):
+        # A 1 mm bend near the start is straightened to fit the 40 cm strip.
+        line = LineString([(500006, 5500012.5), (500006.005, 5500012.501), (500022, 5500012.5)])
+        plan = dict(self.p, rows=self.layer_name("bend", line), rip_budget_m=line.length)
+        _, _, _, m = pattern(self.t, plan, shapely.Polygon(), width_value=.4)
+        self.assertEqual(m["straightening_count"], 1)
+        self.assertAlmostEqual(m["subsoiling_m"], 16.)
+        self.assertEqual(m["nominal_piece_count"], 1)
+        self.assertEqual(m["nominal_subsoiling_m"], line.length)
+        self.assertEqual(m["nominal_shortest_piece_m"], line.length)
+        self.assertEqual(m["nominal_median_piece_m"], line.length)
 
     def test_rip_budget_requires_a_positive_length_and_treatment(self):
         base = self.k["plans"][0]

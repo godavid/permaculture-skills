@@ -5,6 +5,7 @@ import math
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
+from statistics import median
 
 import numpy as np
 import pyogrio
@@ -490,8 +491,11 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
             parts.extend((row_line.id, g) for g in pieces if not g.is_empty and g.length > 1e-7)
     if "rip_budget_m" in p:
         parts = centre_pieces(parts, p["rip_budget_m"], p["id"])
+    piece_lengths = []
     for row_id, g in parts:
-        original_length += g.length
+        length = g.length
+        original_length += length
+        piece_lengths.append(length)
         repair_fix = []
         if width_value is not None and strip_spacing != 0:
             g, repair_fix = strip_axis(g, width_value)
@@ -526,7 +530,10 @@ def pattern(t, p, forbidden, strip_spacing=None, width_value=None, half_spacing=
     par = ids_taken({k: v for k, v in p.items() if k not in ("id", "delta_m", "earthwork_metrics")})
     meta = dict(out_m3=output, incoming_m3=incoming, geometry_ok=truth, length_m=lengths, work_side_offset_m=work_dist,
                 pair_ident=par, earthwork="delta_m" in p,
-                nominal_subsoiling_m=original_length, straightening_count=len(straightening),
+                nominal_subsoiling_m=original_length, nominal_piece_count=len(piece_lengths),
+                nominal_shortest_piece_m=min(piece_lengths, default=None),
+                nominal_median_piece_m=median(piece_lengths) if piece_lengths else None,
+                straightening_count=len(straightening),
                 max_straightening_m=max(straightening, default=0.),
                 rim_reallocation_m2=float(sum(rim)), subsoiling_m=float(sum(a[:, 1].sum() for a in strips)),
                 tree_count=0 if trees is None else int(len(trees[0])))
