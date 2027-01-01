@@ -92,6 +92,7 @@ A search needs at least one search rain, a verification run at least one verific
 | `passes` | for `row_spacing`, `everything` | Line layer of the passes between rows, same requirements as `rows`. |
 | `skip` | no, only with subsoiling | Polygon layer. Subsoiling is left out of the parts of the lines inside it. |
 | `rip_budget_m` | no, only with subsoiling | Total metres to rip on this plan, at least 0.001. Leave out to use all eligible stretches. |
+| `fewest_rip_pieces` | no, requires `rip_budget_m` | Boolean. Use the fewest eligible pieces that can cover the length. Default false. |
 | `metrics` | no, needs `rows` | `summary.json` written by the design tool `draw_variant.py`. Without it the geometry is unchecked and the plan is never kept. |
 | `delta_m` | no | Earthwork: GeoTIFF of signed elevation change in metres on the DEM grid. Fill positive, cut negative, 0 elsewhere (never empty). |
 | `earthwork_metrics` | no, needs `delta_m` | JSON report of the earthwork survey. Without it a plan with earthwork is never kept. |
@@ -101,7 +102,7 @@ Lines lie inside the boundary and cross no excluded area. With subsoiling, the f
 **Lines with interrupted subsoiling.** If the rows layer has a `rip_length_m` field, only the pieces in the layer `rips` of the same file are subsoiled. That layer has `row_id` and `length_m`. A file with a `rips` or `no_rip` layer but without `rip_length_m` is refused.
 
 **Comparing the same length.** Give each treated plan the same `rip_budget_m`. The simulator first
-applies the `rips` layer and `skip` mask. It shares the length between all remaining pieces of rows
+applies the `rips` layer and `skip` mask. By default it shares the length between all remaining pieces of rows
 and passes in proportion to their lengths. A piece keeps its middle, with equal cuts at both ends.
 The full original lines must still clear the boundary and exclusions. The strip width is checked
 where ripping actually remains, after fitting.
@@ -110,6 +111,19 @@ certify the shortened treatment. A plan with `rip_budget_m` cannot be the baseli
 supply `metrics` or be kept as the chosen plan. The run stops if there is too little eligible
 length or if fitting a strip changes the total by more than 1 mm
 or 0.001%, whichever is smaller. The short pieces model a comparison, not new machine passes.
+
+**Using fewer pieces.** Set `"fewest_rip_pieces": true` for each treated plan, or add
+`--fewest-rip-pieces` to `compare_plans` with `--rip-budget-m`. After breaks and skips the
+model pools the eligible pieces of rows and passes. It takes the longest first until they cover
+the budget. Equal lengths keep input order. It keeps the same fraction from the middle of each
+selected piece. For example, with 8, 4 and 3 m available and a 9 m budget, it uses 6 and 3 m
+from the first two pieces. The plan in `outcome.json` reports `eligible_piece_count` before
+selection and `nominal_piece_count` after it.
+
+No smaller number of eligible pieces has enough length. The choice uses only the centreline
+lengths, before strip fitting. It does not optimise water, guarantee a minimum working length or
+count machine turns. A width or fitting failure stops the comparison, without trying other
+combinations. Check whether the longest pieces cluster on one side of the site.
 
 **Using `metrics`.** The report binds the plan to the files it was measured on, so keep them unchanged:
 

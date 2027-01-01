@@ -130,8 +130,19 @@ def test_gain_per_km_uses_the_simulated_rip_length():
     for length in (12.5, .001):
         outcome["plans"] = [plan("untreated", 0, 1), plan("short", length, 2)]
         text = c.table(outcome, {"short": "Short"}, "loam", 40, 60, rip_budget_m=length)
+        assert "each eligible stretch of that plan" in text
         assert f"uses {length} m of ripping" in text
         assert text.count(f"| {length} m |") == 2
+
+
+def test_table_does_not_describe_mixed_rules_as_one_treatment():
+    plans = [dict(id="untreated"), dict(id="one", fewest_rip_pieces=True)]
+    outcome = dict(area_m2=1000, cell_m=1, plans=plans)
+    with pytest.raises(ValueError, match="fixed length"):
+        c.table(outcome, {}, "loam", 40, 60)
+    plans.append(dict(id="two"))
+    with pytest.raises(ValueError, match="same ripping rule"):
+        c.table(outcome, {}, "loam", 40, 60, rip_budget_m=42)
 
 
 def test_controls_keep_soil_and_rain_fixed(tmp_path):
@@ -154,12 +165,21 @@ def test_same_budget_for_rows_and_plans_with_passes(tmp_path):
     for p in limited["plans"][1:]:
         assert p.pop("rip_budget_m") == 42
     assert limited == original
+    few, _ = c.task(path, "loam", 40, 60, rip_budget_m=42, fewest_rip_pieces=True)
+    assert "fewest_rip_pieces" not in few["plans"][0]
+    assert all(p["fewest_rip_pieces"] and p["rip_budget_m"] == 42 for p in few["plans"][1:])
+    with pytest.raises(ValueError, match="needs --rip-budget-m"):
+        c.task(path, "loam", 40, 60, fewest_rip_pieces=True)
     for bad in (True, 0, -1, .0001, np.nan, np.inf):
         with pytest.raises(ValueError):
             c.task(path, "loam", 40, 60, rip_budget_m=bad)
 
 
-@pytest.mark.parametrize("budget, expected", [([], "0.4 m² (10.0%)"), (["--rip-budget-m", "0.5"], "0.2 m² (5.0%)")])
+@pytest.mark.parametrize("budget, expected", [
+    ([], "0.4 m² (10.0%)"),
+    (["--rip-budget-m", "0.5"], "0.2 m² (5.0%)"),
+    (["--rip-budget-m", "0.5", "--fewest-rip-pieces"], "0.2 m² (5.0%)"),
+])
 def test_rain_report_measures_the_fitted_strip_on_the_water_grid(tmp_path, monkeypatch, budget, expected):
     path = folder(tmp_path, area_ha=.000324, plans=[
         dict(id="one", title="Rows", ok=True, tree_spacing_m=4, passes_m=None)])
@@ -184,6 +204,11 @@ def test_rain_report_measures_the_fitted_strip_on_the_water_grid(tmp_path, monke
     assert text.count("## Modelled rip pieces") == 1
     assert text.count("| No ripping | 0 m | 0 | – | – |") == 1
     pieces = "0.5 m | 2 | 0.25 m | 0.25 m" if budget else "1 m | 2 | 0.5 m | 0.5 m"
+    if "--fewest-rip-pieces" in budget:
+        pieces = "0.5 m | 1 | 0.5 m | 0.5 m"
+        assert "Fewest pieces" in text and "each eligible stretch" not in text
+    else:
+        assert "Fewest pieces" not in text
     assert text.count(f"| Rows | {pieces} |") == 1
     for run in ("Main run", "Slot alone"):
         assert text.count(f"| {run} | Rows | {expected} |") == 2
