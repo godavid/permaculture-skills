@@ -139,7 +139,7 @@ def low_marks(lows, x0, y1, size):
         marks.append(f'<circle class="low" cx="{x:.2f}" cy="{y:.2f}" r="{size:.2f}">'
                      f'<title>{name} · {pt.chainage_m:.1f} m along row</title></circle>')
         items.append(f"<tr><th scope='row'>{name}</th><td>{pt.chainage_m:.1f}</td>"
-                     f"<td>{pt.left_rise_m:.2f}</td><td>{pt.right_rise_m:.2f}</td></tr>")
+                     f"<td>{pt.left_rise_m:.3f}</td><td>{pt.right_rise_m:.3f}</td></tr>")
     if not items:
         return "", ""
     return "".join(marks), (
@@ -340,6 +340,7 @@ def compare(plans, subsoiling, limit, limits_changed):
             "measured length, including any plough passes between rows.</p>"
             "<p>Low points are checked only along rows with a full window of measured elevations. "
             "The check skips row ends, short rows, gaps in the terrain data and passes between rows. "
+            "Rises are rounded to 0.001 m to show the threshold. Terrain accuracy can be lower. "
             "A zero count does not rule out ponding.</p>"
             "<p>A selected point can guide a group without a row passing through the point. "
             "Other groups follow additional contours.</p>")

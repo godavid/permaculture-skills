@@ -74,12 +74,12 @@ def test_unselected_keypoints_only_appear_in_a_sketch(tmp_path, monkeypatch, ske
 
 def test_low_marks_identify_the_row_and_station_in_text_and_on_the_map():
     lows = gpd.GeoDataFrame({"row_id": ["A<&"], "chainage_m": [45.125], "left_rise_m": [.18],
-                             "right_rise_m": [.077]}, geometry=[Point(108, 202)])
+                             "right_rise_m": [.045]}, geometry=[Point(108, 202)])
     marks, rows = m.plan_report.low_marks(lows, 100., 210., 1.)
     assert 'cx="8.00" cy="8.00"' in marks
     assert "A&lt;&amp;" in marks and "A&lt;&amp;" in rows
     assert "45.1" in marks and "45.1" in rows
-    assert "<td>0.18</td><td>0.08</td>" in rows
+    assert "<td>0.180</td><td>0.045</td>" in rows
     assert m.plan_report.low_marks(lows.iloc[:0], 100., 210., 1.) == ("", "")
 
 
