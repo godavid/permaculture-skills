@@ -266,8 +266,9 @@ of each row with its own stake list and keeps all other selected rows on the dra
 stand in for a row. Each pair uses its step 07 minimum from the supplied configuration, including the rule for wedge
 infill. A conflict gives the row IDs, minimum allowed gap, planned and straight-line gaps, and the first
 stake number of each affected span on that trial. An empty list of spans on one side means that row stayed
-on the drawing. `unavailable` means the check could not run. Passing the minimum gap does not prove that a
-machine can make the turns. No trial changes the issued stakes.
+on the drawing. `unavailable` means the check could not run. The gaps use the nominal stake positions,
+even with `--movement`. Check the gaps again after moving stakes on site. Passing the minimum gap does
+not prove that a machine can make the turns. No trial changes the issued stakes.
 
 ```bash
 bash <skill>/scripts/run.sh check_stake_spans --config keyline.toml --tolerance 0.3 --target spans.json

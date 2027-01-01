@@ -47,3 +47,17 @@ def test_guidelines_are_not_tree_rows(project):
     assert run_it(p, "stake_out", "--guidelines") == 0
     result = spans.verification(p.config, False, .1)
     assert all("row_clearance" not in trial for trial in result["trials"].values())
+
+
+def test_row_on_a_guideline_keeps_its_planned_curve(project):
+    row = LineString([(-8, 200), (0, 202), (8, 200)])
+    p = b_project(project, valley_x=175., cell=2., line=row)
+    write_config(p, {"pattern.row_spacing_m": 25., "metrics.row_spacing_tol_m": .5,
+                     "stakeout.stake_spacing_m": 20.})
+    write_blocks(p, [box(-60., 170., 60., 220.)], mode="bundle")
+    write_rows(p, [row, LineString([(-.5, 176), (.5, 176)])], mode="bundle")
+    write_guide_line(p, 100.)
+    assert run_it(p, "stake_out") == 0
+    result = spans.verification(p.config, True, .1)
+    gap = result["trials"]["original"]["row_clearance"]
+    assert gap == {"rows": 2, "staked_rows": 0, "conflicts": []}
