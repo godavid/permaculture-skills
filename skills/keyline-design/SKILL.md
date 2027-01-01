@@ -85,8 +85,8 @@ command on the run folder; options, files and exit codes: [references/steps.md](
 
 The row numbers in these files belong to one drawing of one plan: run the tools again after every redraw. A plan
 that failed its checks comes out only as a DRAFT, which is not for planting, ordering or ripping; a CSV file
-says so in its name only. No tool removes or shortens a do-not-rip stretch. The two reports change no verdict of
-the plan.
+says so in its name only. No tool removes or shortens a do-not-rip stretch. These reports leave the planner's
+verdict unchanged.
 
 ## For experts
 
