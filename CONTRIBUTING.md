@@ -25,8 +25,8 @@ skills/<name>/tests/         required when there are scripts
 
 - **Name.** Lowercase words with hyphens, the same in the folder and in `SKILL.md`. Skills from many projects end up in one
   folder on the user's computer, so the name has to make sense there: `keyline-design`, not `design`.
-- **Header.** `name`, `description` and `license: MIT`, as YAML. Put a description that contains a colon in
-  quotes. The assistant picks the skill by its description, so write when to use it, in the words people ask with.
+- **Header.** `name`, `description` and `license: MIT`, as YAML. Put a description that contains `: ` or ` #` in quotes.
+  The assistant picks the skill by its description, so write when to use it, in the words people ask with.
 - **Nothing outside the folder.** Every skill can be installed alone. It does not read files or link to pages of another
   skill. It may use the files that another skill wrote for the user.
 - **Calculate, do not guess.** What can be measured or computed goes into a script with tests.
@@ -35,9 +35,11 @@ skills/<name>/tests/         required when there are scripts
   dig, plant, build or spend money.
 - **A row in the README table.**
 
-`uv run tests/test_skills.py` checks the folder, the header, the links and the README row. If results can get better
-or worse without a test failing, add a benchmark under `benchmarks/<subject>/`. The [keyline design notes](docs/keyline.md)
-show how the first skills were planned.
+`uv run tests/test_skills.py` installs every skill into an empty folder, as a user would, and checks the header, the links and
+the README row. It needs `uv` and Node.js.
+
+If results can get better or worse without a test failing, add a benchmark under `benchmarks/<subject>/`. The
+[keyline design notes](docs/keyline.md) show how the first skills were planned.
 
 ## Send a change
 
