@@ -76,8 +76,10 @@ def main(argv=None):
         return plan_io.fail(plan_io.PlanError(str(error), 1))
     pair = report["closest"]
     print(f"{plan.label} ({plan.fingerprint}): {len(report['shortfalls'])} row pairs below the requested width.")
+    # Do not round a submillimetre shortfall up to the requested width.
+    places = 6 if EPS_M < pair["missing_m"] < .001 else 3
     print(f"Closest pair: rows {pair['a']['row_no']} and {pair['b']['row_no']}, "
-          f"{pair['free_m']:.3f} m left after setbacks.")
+          f"{pair['free_m']:.{places}f} m left after setbacks.")
     print(f"Check the route, ends, obstacles and turns separately. See {out / name}")
     return 0
 

@@ -69,6 +69,12 @@ def test_exact_fit_and_one_micrometre_tolerance(project):
     assert len(report(folder, 4.000002, 0)["shortfalls"]) == 1
 
 
+def test_small_shortfall_stays_visible(project, capsys):
+    folder = finished_plan(project("a"), [line(100), line(103.9996)])
+    assert len(report(folder, 4, 0)["shortfalls"]) == 1
+    assert "3.9996" in capsys.readouterr().out
+
+
 def test_draft_needs_opt_in_and_has_its_own_output(project, tmp_path, capsys):
     folder = finished_plan(project("a"), [line(100), line(110)], ok=False)
     out = tmp_path / "elsewhere"
