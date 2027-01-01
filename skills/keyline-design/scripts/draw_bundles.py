@@ -2047,7 +2047,9 @@ def run_it(cfg, quiet=False, *, workable_edge_m=0., local=None, direction=None):
                 lambda part: approach_gradient(part, f, cfg))
             cut_out += reserved
         if not rows:
-            k.exit_with(k.CODE_CONDITION_FAILED, "No tree row is left after the local repair.")
+            reasons = sorted({t["reason"] for t in local["trimming"] if t.get("reason")})
+            detail = " Approach checks failed: " + ", ".join(reasons) + "." if reasons else ""
+            k.exit_with(k.CODE_CONDITION_FAILED, "No tree row is left after the local repair." + detail)
         cut_out += keyline_variants_geom
         identify(rows)
         if P.l1:

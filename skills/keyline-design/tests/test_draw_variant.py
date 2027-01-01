@@ -104,6 +104,18 @@ def test_redraw_and_control(project):
     assert c["adjustment"]["pattern.row_spacing_m"] == 25
 
 
+def test_empty_repair_reports_why_no_row_remains(project, monkeypatch, capsys):
+    p = inputs(project)
+
+    def rejected(rows, workable, parameters, ends, cut, log):
+        log["trimming"] = [{"length_m": 4.}, {"length_m": 51., "reason": "gradient_p90"}]
+        return [], []
+
+    monkeypatch.setattr(fix_locally, "repair", rejected)
+    assert run_it(p, "draw_variant", "--target", "none", "--tree-spacing", 4, "--local") == k.CODE_CONDITION_FAILED
+    assert "No tree row is left after the local repair. Approach checks failed: gradient_p90." in capsys.readouterr().out
+
+
 def test_local_repair_and_gap_in_a_new_folder(project):
     p = inputs(project)
     original = fingerprint(p)
