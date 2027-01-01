@@ -254,12 +254,14 @@ def compare(plans, subsoiling, limit, limits_changed):
                     for p in plans)
     return (f"<h2>Compare</h2><div class='scroll'><table><thead><tr><td></td>{head}</tr></thead>"
             f"<tbody>{body}<tr><th scope='row'>Files</th>{files}</tr></tbody></table></div>"
-            "<p>Spacing includes neighbouring groups. The shares are of total row length. A place is within target "
+            "<p>Spacing includes neighbouring groups. The percentages within target and unmeasured refer to "
+            "total row length. A place is within target "
             "when at least one side is measured and every measured side fits. We look for facing rows within twice "
             "the target and ignore gaps above the target that cross more than 0.5 m of excluded ground. "
             "Unmeasured means neither side gives a usable gap. The minimum distance still includes tips and "
             "rows across paths.</p>"
-            "<p>Row strips and headlands are shares of the workable area.</p>"
+            "<p>Row strips and headlands are shares of the workable area. The water checks use all measured "
+            "length, including any plough passes between rows.</p>"
             "<p>A selected point can guide a group without a row passing through the point. "
             "Other groups follow additional contours.</p>")
 
