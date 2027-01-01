@@ -903,10 +903,21 @@ def attempts(results, plans):
     def finite(value):
         return value if value is not None and math.isfinite(value) else None
 
+    def why(r):
+        # A failed drawing can include arbitrary file paths in its log. Only
+        # transfer known approach limits, even if the last piece was rejected.
+        error = r.get("error") or ""
+        if error.startswith("No tree row is left after the local repair. Approach checks failed: "):
+            limits = [name for name in ("gradient_p90", "gradient_max") if name in error]
+            if limits:
+                return ("No row remained after fitting. At least one piece failed the gradient check: "
+                        + ", ".join(limits) + ".")
+        return r.get("skip_reason")
+
     return [dict(id=r["id"], family=r["family"], success=bool(r.get("rows")), skew_pct=finite(r.get("skew_pct")),
                  geometry_ok=r["ok"] if r.get("rows") else None, length_m=finite(r.get("length_m")),
                  risk_share=finite(r.get("risk_share")), kept=r["id"] in kept,
-                 skip_reason=r.get("skip_reason")) for r in results]
+                 skip_reason=why(r)) for r in results]
 
 
 def recommend(plans):

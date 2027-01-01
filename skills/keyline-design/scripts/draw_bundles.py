@@ -160,7 +160,7 @@ REASON_TEXT = {
     "valley_crossing": "valley crossing in the wrong direction (water would flow towards the "
                        "valley, M-E4)",
     "gradient_max": "above the maximum gradient limit",
-    "gradient_p90": "above the p90 gradient limit (the worst window drops out)",
+    "gradient_p90": "above the p90 gradient limit (a window or the whole piece can be removed)",
     "short_or_gap": "passage gap, or a piece shorter than the shortest row",
     "spacing_wide": "facing spacing within the bundle wider than row spacing + tolerance",
     "postcut_valley_crossing": "post-measurement trim: wrong valley crossing",
