@@ -112,7 +112,11 @@ def answers(site):
     if spacing is None:
         gap = max(2 * setback, 0.5 if use == "subsoiling" else 1.0)
         spacing = max(1, round(SPACING[use] / width)) * width + gap
-        tol = float(tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))["metrics"]["row_spacing_tol_m"]["value"]) if setback else 0.0
+        tol = 0.
+        if setback:
+            tol = row_tolerance(expert_choices(site.get("expert")).get("settings", {}).get(
+                "metrics.row_spacing_tol_m",
+                tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))["metrics"]["row_spacing_tol_m"]["value"]))
         minimum = width + 2 * setback + tol
         if setback and spacing < minimum:
             spacing = minimum
@@ -605,11 +609,17 @@ def required_gap(a):
     return a["width"] + 2 * a.get("row_setback_m", 0.)
 
 
-def bundle_gap(a, spacing, tolerance):
-    """Cap the preference, never the room needed by the machine and the rows."""
+def row_tolerance(tolerance):
+    """`metrics.row_spacing_tol_m`, when it can be used."""
     if (isinstance(tolerance, bool) or not isinstance(tolerance, (float, int))
             or not math.isfinite(tolerance) or tolerance < 0):
         raise SiteError("metrics.row_spacing_tol_m must be a finite, non-negative number.")
+    return tolerance
+
+
+def bundle_gap(a, spacing, tolerance):
+    """Cap the preference, never the room needed by the machine and the rows."""
+    tolerance = row_tolerance(tolerance)
     preferred = max(a["width"] + 0.5, spacing / 2)
     # The drawer rejects impossible spacings per plan. The wider plan may still fit.
     return max(required_gap(a), min(preferred, spacing - tolerance))

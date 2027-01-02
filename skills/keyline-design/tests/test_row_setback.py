@@ -34,6 +34,16 @@ def test_default_orchard_spacing_allows_for_spacing_tolerance():
     assert any("spacing tolerance" in note for note in why)
 
 
+def test_default_spacing_uses_the_tolerance_that_the_expert_set():
+    land = {"boundary": "field.geojson", "use": "orchard", "machine": {"width_m": 5}, "row_setback_m": 3.5}
+    a, why = m.answers(dict(land, expert={"settings": {"metrics.row_spacing_tol_m": 1.0}}))
+    assert a["spacing"] == 13.0 and m.bundle_gap(a, a["spacing"], 1.0) == a["spacing"] - 1.0
+    assert any("the 1 m spacing tolerance" in note for note in why)
+    for bad in ("1", True, -1, float("nan")):
+        with pytest.raises(m.SiteError, match="row_spacing_tol_m"):
+            m.answers(dict(land, expert={"settings": {"metrics.row_spacing_tol_m": bad}}))
+
+
 def test_raise_only_the_smaller_minimum(tmp_path):
     a, _ = m.answers(dict(SITE, row_setback_m=3.5))
     project = m.Project(tmp_path)
