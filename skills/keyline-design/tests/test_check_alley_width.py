@@ -111,3 +111,19 @@ def test_bad_dimensions_and_file_errors(project, tmp_path):
     assert check(tmp_path / "missing", 4, 1) == 1
     assert check(folder, 4, 1, "--out", str(folder / "result" / "plan.json")) == 1
     assert not list((folder / "result").glob("*-alley-width.json"))
+
+
+def test_subsoiling_report_identifies_ripping_lines(project, capsys):
+    folder = finished_plan(project("a"), [line(100), line(105)], use="subsoiling")
+    result = report(folder, 4, 1)
+    assert result["use"] == "subsoiling" and result["line_kind"] == "ripping_lines"
+    out = capsys.readouterr().out
+    assert "1 ripping line pairs below the requested width." in out
+    assert "Closest pair: ripping lines 1 and 2," in out
+
+    tree_folder = finished_plan(project("b"), [line(100), line(105)], use="silvopasture")
+    tree_result = report(tree_folder, 4, 1)
+    assert tree_result["use"] == "silvopasture" and tree_result["line_kind"] == "tree_rows"
+    tree_out = capsys.readouterr().out
+    assert "1 row pairs below the requested width." in tree_out
+    assert "Closest pair: rows 1 and 2," in tree_out
