@@ -28,6 +28,12 @@ def test_allow_for_both_edges_in_default_spacing():
     assert any("at least 8 m between centres" in note for note in why)
 
 
+def test_default_orchard_spacing_allows_for_spacing_tolerance():
+    a, why = m.answers({"boundary": "field.geojson", "use": "orchard", "machine": {"width_m": 5}, "row_setback_m": 3.5})
+    assert a["spacing"] == 12.5
+    assert any("spacing tolerance" in note for note in why)
+
+
 def test_raise_only_the_smaller_minimum(tmp_path):
     a, _ = m.answers(dict(SITE, row_setback_m=3.5))
     project = m.Project(tmp_path)
@@ -61,6 +67,9 @@ def test_only_the_wider_plan_fits(tmp_path, fixed):
     result = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))
     wide, = result["plans"]
     assert wide["family"] == "wide"
+    assert "better of the two initial layouts" not in wide["about"]
+    assert ("Long rows" if fixed else "Water first") in wide["about"]
+    assert "better of the two initial layouts" not in (folder / "result/map.html").read_text(encoding="utf-8")
     if fixed:
         assert wide["risk_share"] > m.TOO_RISKY and result["recommended"] is None
     else:
@@ -105,3 +114,13 @@ def test_machine_edge_stays_clear_on_inter_row_passes(tmp_path):
         assert summary["passes"]["row_setback_m"] == .8
         tested += len(passes)
     assert tested > 0
+
+
+def test_only_wider_layout_tried_reports_its_actual_failure(tmp_path):
+    terrain(tmp_path)
+    file = site(tmp_path, row_spacing_m=24, row_setback_m=10, rip_between_rows_m=28)
+    with pytest.raises(m.SiteError) as error:
+        m.make(file, tmp_path / "out", 1)
+    message = str(error.value)
+    assert "cannot fit the minimum spacing" not in message
+    assert "pass" in message.lower() or "spacing" in message.lower()
