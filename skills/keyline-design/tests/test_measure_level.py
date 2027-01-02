@@ -97,7 +97,7 @@ def test_row_moved_uphill_departs_slope_times_distance(project, capsys):
 def test_guide_and_offset_rows_are_summarised_separately(project, capsys):
     # The offset row climbs 6 m of ground distance: it is not level, and it must not count as an error.
     rows = [line(300), LineString([(0, 325), (120, 331)]), line(275)]
-    folder = finished_plan(project("b"), rows, k=[0, 1, -1], level_m=LEVEL)
+    folder = finished_plan(project("b"), rows, k=[0, 1, -1], level_m=LEVEL, settings={"bundle.straightness_m": 0.0})
     code, text, table, report = measure(folder, capsys)
     assert code == 0
     assert [table[i]["kind"] for i in ("K1-k-1", "K1-k0", "K1-k+1")] == ["offset", "guide", "offset"]

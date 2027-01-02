@@ -48,7 +48,7 @@ def site(folder, **more):
     ({"boundary": ""}, "boundary"), ({"use": "golf"}, "use"), ({"machine": "tractor"}, "machine"),
     ({"machine": {"turning_radius_m": 5}}, "width_m"), ({"row_spacing_m": 3}, "machine width"),
     ({"row_spacing_m": "20"}, "row_spacing_m"), ({"tree_spacing_m": True}, "tree_spacing_m"),
-    ({"rows": 3}, "Unknown field")])
+    ({"rows": 3}, "Unknown field"), ({"layout": "contour"}, "layout"), ({"layout": None}, "layout")])
 def test_wrong_answers_name_the_field(change, text):
     with pytest.raises(m.SiteError, match=text):
         m.answers({"boundary": "a.kml", "machine": {"width_m": 3, "turning_radius_m": 6}, **change})
@@ -68,8 +68,18 @@ def test_defaults_are_told():
 def test_spacing_between_bundles_fits_the_drawers_limits(tmp_path, spacing, tolerance, expected):
     project = m.Project(tmp_path)
     project.set("metrics.row_spacing_tol_m", tolerance)
-    a, _ = m.answers({"boundary": "site.kml", "machine": {"width_m": 6}, "row_spacing_m": spacing})
+    a, _ = m.answers({"boundary": "site.kml", "machine": {"width_m": 6}, "row_spacing_m": spacing, "layout": "water"})
     changes = m.plan_settings(project, a, m.RUN_THROUGH, "", a["spacing"])
+    assert changes["bundle__wedge_min_spacing_m"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("width, setback, spacing, expected", [
+    (6, 0, 25, 24.5), (6, 0, 6.5, 6), (6, 0, 31, 30.5), (4, 10, 24, 24)])
+def test_parallel_groups_never_narrow_an_alley(tmp_path, width, setback, spacing, expected):
+    a, _ = m.answers({"boundary": "site.kml", "machine": {"width_m": width}, "row_spacing_m": max(spacing, width + .5),
+                      "row_setback_m": setback})
+    assert a["layout"] == "parallel"
+    changes = m.plan_settings(m.Project(tmp_path), a, m.RUN_THROUGH, "", spacing)
     assert changes["bundle__wedge_min_spacing_m"] == pytest.approx(expected)
 
 
@@ -83,7 +93,7 @@ def test_explicit_bundle_spacing_stays_fixed_in_the_wider_plan(tmp_path):
 def test_oversize_spacing_tolerance_still_allows_a_wider_plan(tmp_path):
     project = m.Project(tmp_path)
     project.set("metrics.row_spacing_tol_m", 0.6)
-    narrow, wide = [m.plan_settings(project, {"width": 6}, m.CUT_FOR_WATER, "", spacing)
+    narrow, wide = [m.plan_settings(project, {"width": 6, "layout": "water"}, m.CUT_FOR_WATER, "", spacing)
                     for spacing in (6.5, 12.5)]
     assert narrow["bundle__wedge_min_spacing_m"] == 6
     assert wide["bundle__wedge_min_spacing_m"] == 6.5
@@ -135,6 +145,64 @@ def plan(family, length, risk, ok=True):
     ([plan("long", 1000, 0, ok=False)], None)])
 def test_recommendation(plans, choice):
     assert m.recommend(plans)[0] == choice
+
+
+@pytest.mark.parametrize("plans, use, choice", [
+    ([plan("long", 1000, 0.6), plan("wide", 900, 0.1)], "silvopasture", "long"),
+    ([plan("long", 1000, 0, ok=False), plan("wide", 900, 0.6)], "alley", "wide"),
+    ([plan("long", 1000, 0, ok=False)], "orchard", None),
+    ([plan("long", 1000, 0.25)], "subsoiling", "long"),
+    ([plan("long", 1000, 0.26), plan("wide", 900, 0.1)], "subsoiling", "wide"),
+    ([plan("long", 1000, 0.26), plan("wide", 900, 0.3)], "subsoiling", None),
+    ([plan("long", 1000, float("nan"))], "subsoiling", None)])
+def test_parallel_recommendation(plans, use, choice):
+    picked, text = m.recommend_parallel(plans, use)
+    assert picked == choice
+    share = next((p["risk_share"] for p in plans if p["id"] == (choice or "long") and p["ok"]), 0)
+    assert ("do not rip" in text) == bool(choice and share)
+    assert ('"layout" to "water"' in text) == (not share <= m.TOO_RISKY)
+
+
+def test_parallel_layout_draws_no_water_plans(tmp_path, monkeypatch):
+    def draw(project, a, family, rule, style):
+        assert rule == m.RUN_THROUGH
+        return {**trial(family + style, 1000, .6), "family": family, "rule": rule, "style": style}
+
+    monkeypatch.setattr(m, "draw", draw)
+    results = m.draw_all(m.Project(tmp_path), {}, 2)
+    assert sorted(r["family"] for r in results) == ["long", "long", "wide", "wide"]
+
+
+def test_whole_run_keeps_every_alley_by_default(tmp_path):
+    terrain(tmp_path)
+    out = tmp_path / "out"
+    assert m.main([str(site(tmp_path)), "--out", str(out), "--workers", "2"]) == 0
+    s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"))
+    assert s["answers"]["layout"] == "parallel" and s["recommended"].startswith("long")
+    assert "The closest two rows are" in s["recommendation"]
+    assert {p["family"] for p in s["plans"]} == {"long", "wide"} == {r["family"] for r in s["attempts"]}
+    for p in s["plans"]:
+        lines = gpd.read_file(out / "result" / f"{p['family']}-plan.gpkg", layer="rows").geometry.tolist()
+        closest = min(a.distance(b) for i, a in enumerate(lines) for b in lines[i + 1:])
+        assert closest >= p["spacing_m"] - .5 - 1e-6 and p["layout"]["too_close_share"] == 0
+        config = m.k.load_config(out / p["config"])
+        assert m.k.value(config, "bundle.straightness_m") == 100
+    assert "bundle.straightness_m" in (out / "decisions.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("fixed, expected", [({}, 0), ({"bundle.straightness_m": 50.}, 50)])
+def test_water_layout_follows_the_contour_unless_the_expert_says_otherwise(tmp_path, monkeypatch, fixed, expected):
+    class Stop(Exception):
+        pass
+
+    def stop(project, *_, **__):
+        assert m.k.value(project.config, "bundle.straightness_m") == expected
+        raise Stop
+
+    terrain(tmp_path)
+    monkeypatch.setattr(m.Project, "run", stop)
+    with pytest.raises(Stop):
+        m.make(site(tmp_path, layout="water", expert={"settings": fixed}), tmp_path / "out", 1)
 
 
 def test_fitted_water_retry_has_distinct_files(tmp_path, monkeypatch):
@@ -194,7 +262,7 @@ def test_retry_a_failed_water_drawing_with_narrower_groups(tmp_path, monkeypatch
                     problems=[] if ok else ["turn"])
 
     monkeypatch.setattr(m, "draw", draw)
-    results = m.draw_all(project, {"spacing": 24}, workers=2)
+    results = m.draw_all(project, {"spacing": 24, "layout": "water"}, workers=2)
     actual = [r for r in results if r["id"].endswith(("-narrow", "-single"))]
     retry = result in ("pass", "single", "worse", "turn", "risk", "error")
     assert len(actual) == 2 * int(retry)
@@ -264,7 +332,7 @@ def test_best_uses_existing_attempts_when_choosing_the_wide_layout(tmp_path, mon
     monkeypatch.setattr(m, "draw", draw)
     project = m.Project(tmp_path)
     project.fixed.add("guidelines.skew_pct")
-    results = m.draw_all(project, {}, workers=2)
+    results = m.draw_all(project, {"layout": "water"}, workers=2)
     assert len(results) == 6  # only two styles per family when the geometry passes
     wide = [r for r in results if r["family"] == "wide"]
     assert len(wide) == 2 and all(r["rule"] == m.RUN_THROUGH for r in wide)
@@ -282,7 +350,7 @@ def test_automatic_grade_respects_site_settings(tmp_path, monkeypatch, setting, 
     project.set(setting, value)
     project.fixed.add(setting)
     monkeypatch.setattr(m, "draw", draw)
-    assert len(m.draw_all(project, {}, 2)) == 6
+    assert len(m.draw_all(project, {"layout": "water"}, 2)) == 6
 
 
 @pytest.mark.parametrize("length, risk, ok, winner", [
@@ -300,7 +368,7 @@ def test_optional_grade_earns_its_place(tmp_path, monkeypatch, length, risk, ok,
 
     project = m.Project(tmp_path)
     monkeypatch.setattr(m, "draw", draw)
-    results = m.draw_all(project, {}, 2)
+    results = m.draw_all(project, {"layout": "water"}, 2)
     assert len(results) == 7
     plans = m.best(results)
     assert next(p["id"] for p in plans if p["family"] == "water") == winner
@@ -378,7 +446,7 @@ def test_landform_warnings_use_the_configured_ground_slope_and_segment_ids():
 def test_whole_run(tmp_path):
     land = terrain(tmp_path)
     out = tmp_path / "out"
-    code = m.main([str(site(tmp_path)), "--out", str(out), "--workers", "2"])
+    code = m.main([str(site(tmp_path, layout="water")), "--out", str(out), "--workers", "2"])
     assert code == 0
     s = json.loads((out / "result" / "plan.json").read_text(encoding="utf-8"))
     prepared = json.loads((out / "base/report/01-prepare.json").read_text(encoding="utf-8"))
@@ -681,3 +749,8 @@ def test_a_covered_land_is_never_called_a_gap(tmp_path, shift):
 def test_file_names_must_be_text(change):
     with pytest.raises(m.SiteError, match="file name"):
         m.answers({"boundary": "a.kml", **change})
+
+
+def test_the_closest_rows_are_stated_as_measured():
+    drawing = dict(plan("long", 1000, 0), spacing_m=25., layout={"closest_m": 17.12})
+    assert "closest two rows are 17.1 m apart, at a target of 25 m" in m.recommend_parallel([drawing], "orchard")[1]

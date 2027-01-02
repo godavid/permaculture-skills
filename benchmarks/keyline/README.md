@@ -74,5 +74,7 @@ count of rows below the machine's turning radius. Contours can come too close be
 These are geometric comparisons only. The references have no repairs, full field checks, recommendation or
 rain result.
 
+Each terrain is drawn twice: in the default `parallel` layout and, with "water layout" in its name, in the `water` layout.
+
 The terrains are formulas (`terrains.py`), so everyone gets the same ones and no land is exposed. They are simple. A gain here
 is a reason to look at real terrain, not a proof. Real test sites with open data are welcome as a script that downloads them.

@@ -13,7 +13,7 @@ from test_stake_out import CONTOUR_LINE, b_project, stakes, write_guide_line
 
 def anchor_project(project, x, type_name="keyline", z=100.):
     p = b_project(project, cell=10)
-    write_config(p, {"guidelines.skew_pct": 1.})
+    write_config(p, {"guidelines.skew_pct": 1., "bundle.straightness_m": 0.})
     field_names = {} if x is None else dict(anchor_x=650000.+x, anchor_y=250250.)
     write_guidelines(p, [CONTOUR_LINE], type_name=type_name, skew_pct=1., z_m=z, **field_names)
     write_valley_distance(p, lambda x, y: np.abs(x))

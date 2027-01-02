@@ -161,11 +161,12 @@ A bundle is one guideline (the first ones through your keypoints and guide point
 - Writes `K/pattern.gpkg` (`rows`, `headlands`, `remainder_patches`, `wedges`, `trimmed_segments`,
   `guideline_lines`), `K/blocks.gpkg` (`blocks`), `K/report/05-bundles.json`.
 - Code 2: a row still fails after trimming. Code 3: a value or the step 03 choice is missing.
-- Switches in `[bundle]`, all off by default:
+- Switches in `[bundle]`, off by default except `straightness_m` (100):
   - `straightness_m`: how straight the rows are. Guideline waves of this length are halved, waves of half this length and
     shorter nearly vanish, much longer ones stay, and the rows remain parallel. A value above 10 000
     gives straight rows. Straighter rows are easier to drive but leave the contour, so they usually fall more
-    steeply; try 50 first and compare the measured plans. A configuration file from before this key needs `straightness_m = { value = 0.0 }`, and its plan
+    steeply; compare the measured plans. `0` turns it off and the guide rows follow the contour; `make_plan` does that for
+    `"layout": "water"`. A configuration file from before this key needs `straightness_m = { value = 0.0 }`, and its plan
     must be drawn again before step 09.
   - `wedge_min_spacing_m`: infill rows in the wedges; between machine width and row spacing minus tolerance.
   - `separate_tree_row_and_rip`: water rules cut only the subsoiled strip; adds layers `rips`, `no_rip`,
