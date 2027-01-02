@@ -315,6 +315,33 @@ def test_pass_is_cut_at_a_flagged_stretch_and_rows_stay_whole(project, capsys):
         assert_same_line(plan, shapely.get_coordinates(geometry), source)
 
 
+def test_short_pieces_of_a_cut_pass_are_left_out_and_reported(project, capsys):
+    stretches = [line(112.5, 20, 40), line(112.5, 41.101, 60), line(112.5, 62, 80)]
+    folder = finished_plan(project("a"), [line(100)], passes=[line(112.5), line(140)], do_not_rip=stretches)
+    assert export(folder) == 0
+    plan = plan_io.load(folder)
+    passes = pieces_of(folder, plan, "passes")
+    # 0.001 m is left between the first two stretches and 0.9 m between the last two.
+    assert list(passes) == ["PASS001A", "PASS001B", "PASS002"]
+    assert [passes[f"PASS001{x}"].length for x in "AB"] == pytest.approx([19.45, 39.45], abs=0.01)
+    info = summary(folder)
+    assert info["short_pieces"] == [{"name": "PASS001", "source": "m0001", "pieces": 2, "length_m": 0.9}]
+    assert info["dropped"] == []
+    for text in (capsys.readouterr().out, (target(folder) / "README.txt").read_text(encoding="utf-8")):
+        assert "ieces shorter than 1 m" in text and "PASS001 (m0001): 2 pieces" in text and "0.90 m in all" in text
+
+
+def test_the_flagged_length_and_the_file_size_are_said_as_they_are_measured(project, capsys):
+    folder = finished_plan(project("a"), [line(100)], do_not_rip=[line(100, 20, 40)])
+    assert export(folder) == 0
+    info, printed = summary(folder), capsys.readouterr().out
+    assert info["flagged_rows"][0]["flagged_m"] == pytest.approx(21.1, abs=0.01)
+    size = (target(folder) / "rows" / "TASKDATA" / "TASKDATA.XML").stat().st_size
+    assert info["rows"]["taskdata_bytes"] == size and f"the file has {size} bytes" in printed
+    for text in (printed, (target(folder) / "README.txt").read_text(encoding="utf-8")):
+        assert "21.1 m lies in a do-not-rip stretch or within 0.55 m of one" in text
+
+
 def test_cut_rows_cuts_the_rows_like_passes(project):
     folder = finished_plan(project("a"), [line(100), curve(125)], do_not_rip=[LineString([(50, 90), (50, 110)])])
     assert export(folder, "--cut-rows") == 0

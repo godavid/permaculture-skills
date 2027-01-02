@@ -167,10 +167,16 @@ def thin_collect_points(points, valleys):
     if len(valleys):
         points = points[shapely.distance(points.geometry.values, valleys.geometry.union_all()) > COLLECT_GAP_M]
     order = sorted(range(len(points)), key=lambda i: (k.natural_key(points.row_id.iloc[i]), points.s_m.iloc[i]))
-    kept = []
+    # A point within COLLECT_GAP_M lies in the same square of that size or in one of the eight around it.
+    shapes = points.geometry.values
+    squares = np.floor(shapely.get_coordinates(shapes) / COLLECT_GAP_M).astype(int).tolist()
+    kept, in_square = [], {}
     for i in order:
-        if all(points.geometry.iloc[i].distance(points.geometry.iloc[j]) > COLLECT_GAP_M for j in kept):
+        x, y = squares[i]
+        near = [j for dx in (-1, 0, 1) for dy in (-1, 0, 1) for j in in_square.get((x + dx, y + dy), ())]
+        if all(shapes[i].distance(shapes[j]) > COLLECT_GAP_M for j in near):
             kept.append(i)
+            in_square.setdefault((x, y), []).append(i)
     return points.iloc[kept]
 
 
@@ -475,11 +481,13 @@ def page(s, svg, width, height, charts, lists):
                   'A change that small can be survey noise. '
                   f'The measure leaves out {c["window_m"] / 2:g} m at each row end and rows shorter than the window. '
                   f'The map leaves out dots within {c["gap_m"]:g} m of a dot already shown, and within '
-                  f'{c["gap_m"]:g} m of a valley floor, where water gathers anyway. '
-                  'The purple low points are a different measure, and neither shows that water will stand. '
-                  'Walk these places after rain.</p>')
+                  f'{c["gap_m"]:g} m of a valley floor, where water gathers anyway. ')
+    # Only a plan with purple rings of its own explains how the dots differ from them.
+    stand = {True: "The purple low points are a different measure, and neither shows that water will stand. ",
+             False: "A dot does not show that water will stand. "}
     about = "".join(f'<section class="about" id="about-{p["family"]}"><p>{escape(p["about"])}</p>'
-                    + (gather if p.get("collect_points") else "")
+                    + (gather + stand[p["id"] in lists] + "Walk these places after rain.</p>"
+                       if p.get("collect_points") else "")
                     + (check + lists[p["id"]] if p["id"] in lists else "") + "</section>" for p in plans)
     if charts:
         charts = "<h2>Keypoints on the valley profiles</h2>" + charts

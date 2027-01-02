@@ -330,8 +330,8 @@ recommended one. The files go to `<folder>/result` unless `--out` is given. `<na
 plan's family (`water`, `long`, …), with `draft-` in front for a plan that failed its checks.
 
 Of the files in `plans/<id>/`, the tools read only those that `result/plan.json` lists, each against its checksum.
-A listed file that is lost or was changed after the run (saved again from a GIS, for example) stops the tool that
-reads it, with code 1 and the file named: copy the run folder again, or run the design again.
+A listed file that is lost or was changed after the run stops the tool that reads it, with code 1 and the file
+named. Saving the file again from a GIS changes it, and opening it in a GIS can be enough: open a copy. Then copy the run folder again, or run the design again.
 
 - **A failed plan is a DRAFT.** The tools that write something to plant, order or drive by refuse it (code 2)
   unless `--draft` is given; then the name of every output file, or of the guidance folder, starts with `draft-`
@@ -345,7 +345,9 @@ reads it, with code 1 and the file named: copy the run folder again, or run the 
   `--cut-rows`, and nobody may rip along a row inside a stretch.
 - Exit codes here differ from the table at the top: 0 done; 1 the input cannot be read or used, or the output
   cannot be written; 2 there is no plan to use. A misspelt option also ends with code 2, and so does an option
-  value of the wrong kind where the option takes a number (`measure_level --tolerance abc` or `--step abc`).
+  value of the wrong kind in `measure_level` (`--tolerance abc`, `--step abc`), `area_table --strip-width`,
+  `check_alley_width` (`--width`, `--setback`) and `export_guidance --isoxml-version`. The other number options end with code 1 for a wrong value, for example
+  `draw_planting --scale abc` and `terrain_accuracy --vertical-accuracy abc`.
 
 ### `plan_io`: the row numbers
 
@@ -392,8 +394,8 @@ into the folder `<name>-guidance/`: `rows/TASKDATA/TASKDATA.XML` and, when the p
 WGS84), `README.txt` and `guidance.json`. **The files were not tested on a real display**, nor in any closed office
 software: tell the user so, and to try two rows and check one line on the ground first. Plough passes, and the rows
 of a subsoiling plan (they are ripped lines), are always cut 0.5 m clear of every do-not-rip stretch. The tree rows
-of a planting plan are exported whole: the length of each row inside a stretch is printed and recorded, nobody may
-rip along a row there, and `--cut-rows` cuts the rows too. A new export replaces the folder only when it is
+of a planting plan are exported whole: the length of each row in a stretch or within 0.55 m of one is
+printed and recorded, nobody may rip along a row there, and `--cut-rows` cuts the rows too. A new export replaces the folder only when it is
 complete, so after a failed run the earlier export is still there, and it may be of an earlier drawing.
 `--isoxml-version 3` writes bare lines for a display that does not read version 4. Vendor formats are not written
 here; a third-party QGIS plugin under the GPL does that. Its link, the sources and the open risks are in

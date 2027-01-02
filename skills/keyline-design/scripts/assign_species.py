@@ -255,7 +255,7 @@ def main(argv=None):
     targets = (out / f"{plan.name}-species.csv", out / f"{plan.name}-planting-list.csv")
     yearly = {year: out / f"{plan.name}-planting-list-{year}.csv" for year in per_year}
     header = ["row_no", "row", "tree", "species", "x", "y", "lon", "lat", *(["year"] if years else [])]
-    removed, left = [], []
+    removed, left, unlisted = [], [], ""
     try:
         plan_io.write_files(out, {
             targets[0].name: plan_io.csv_text([header, *lines]),
@@ -275,9 +275,12 @@ def main(argv=None):
                 else:
                     left.append(file.name)
         except OSError as error:
-            raise PlanError(f"The files of this run are written, but a planting list of an earlier run cannot "
-                            f"be removed from {out}: {error}. Delete it by hand: its year is no longer in the "
-                            "assignment.") from None
+            if not years:    # nothing was to be removed: the run is complete, only the hint is missing
+                unlisted = f"{out} cannot be searched for planting lists of earlier runs: {error}."
+            else:
+                raise PlanError("The files of this run are written, but a planting list of an earlier run cannot "
+                                f"be removed from {out}: {error}. Delete it by hand: its year is no longer in the "
+                                "assignment.") from None
     except PlanError as error:
         return plan_io.fail(error)
 
@@ -296,6 +299,8 @@ def main(argv=None):
         print(f"Removed the planting list of a year that is no longer in the file: {name}")
     for name in left:
         print(f"Not part of this run, do not order from it: {name}")
+    if unlisted:
+        print(f"Warning: {unlisted} A list with a year in its name is not part of this run: do not order from it.")
     unused = [code for code in sorted(names) if not total[code][0]]
     if unused:
         print("No tree of: " + ", ".join(unused) + ". Check the patterns if that is not intended.")

@@ -19,8 +19,9 @@ extension". ISOXML 3 (`--isoxml-version 3`) has no such pattern and carries the 
 Safety. A plan that failed its checks is refused unless `--draft`; then every name starts with
 DRAFT. A plough pass never runs through a do-not-rip stretch: everything within 0.5 m of one is cut
 out and each remaining piece is its own line (`PASS012A`, `PASS012B`). Rows are planting lines and
-stay whole, but the length of each row inside a stretch is printed and recorded; `--cut-rows` cuts
-the rows like the passes. In a subsoiling plan the rows themselves are ripped: they are always cut.
+stay whole, but the length of each row in a stretch or within 0.55 m of one is printed and recorded;
+`--cut-rows` cuts the rows like the passes. In a subsoiling plan the rows themselves are ripped: they
+are always cut. A piece of a cut line shorter than 1 m is left out, printed and recorded (`short_pieces`).
 
 One planting year. `--year Y` writes into `<out>/<name>-guidance-<Y>/` and exports only the rows that
 the species file gives to the year Y: `<species dir>/<name>-species.csv` with its column `year` (see
@@ -66,7 +67,9 @@ import plan_io
 SOFTWARE, SOFTWARE_VERSION = "keyline-design", "1.0.0"
 CLEARANCE_M = 0.5      # no ripped line comes this near to a do-not-rip stretch
 CUT_MARGIN_M = 0.05    # cut this much wider: more than SIMPLIFY_M, which can move a piece towards the stretch
+NEAR = f"in a do-not-rip stretch or within {CLEARANCE_M + CUT_MARGIN_M:g} m of one"    # what `flagged_m` measures
 SIMPLIFY_M = 0.02      # vertices that move the line less than this are left out
+MIN_PIECE_M = 1.0      # a shorter piece of a cut line is left out and reported
 MAX_GAP_M = 3.0        # largest distance between two vertices of a curve
 NOT_TESTED = ("Not tested on a real display: these files follow the published ISOXML schema and open-source "
               "readers, but no tractor display or farm office software has loaded them.")
@@ -123,19 +126,28 @@ def prepare(line):
     return np.vstack(out)
 
 
-def guidance_lines(sources, zone, dropped):
+def guidance_lines(sources, zone, dropped, short):
     """The named lines of one set.
 
     Input: sources (list of (name, record, geometry); record holds `source` and other facts of the
     drawn line), zone (the ground to cut out, or None), dropped (list; a line of which nothing is
-    left is added to it). Output: list of {name, **record, xy}; pieces of a cut line get a letter."""
+    left is added to it), short (list; gets the pieces of a cut line that are left out because they are
+    shorter than MIN_PIECE_M). Output: list of {name, **record, xy}; pieces of a cut line get a letter."""
     lines = []
     for name, record, geometry in sources:
-        pieces = [xy for xy in map(prepare, parts_outside(geometry, zone)) if len(xy) >= 2]
+        parts = parts_outside(geometry, zone)
+        if zone is not None and geometry.intersects(zone):
+            lengths = [part.length for part in parts if part.length < MIN_PIECE_M]
+            if lengths and len(lengths) < len(parts):
+                short.append({"name": name, "source": record["source"], "pieces": len(lengths),
+                              "length_m": round(sum(lengths), 2)})
+            parts = [part for part in parts if part.length >= MIN_PIECE_M]
+        pieces = [xy for xy in map(prepare, parts) if len(xy) >= 2]
         if not pieces:
             dropped.append({"name": name, "source": record["source"],
-                            "reason": "no line of two distinct points is left"
-                                      + (" outside the do-not-rip stretches" if zone is not None else "")})
+                            "reason": "no line of two distinct points is left" if zone is None else
+                                      f"no piece of at least {MIN_PIECE_M:g} m is left outside the do-not-rip "
+                                      "stretches"})
         for i, xy in enumerate(pieces):
             lines.append({"name": name + (letters(i) if len(pieces) > 1 else ""), **record, "xy": xy})
     return lines
@@ -256,7 +268,12 @@ def positions(move):
     return text
 
 
-def readme(plan, version, sets, flagged, dropped, cut_rows, move, year=None, marks=None):
+def short_text(x):
+    return (f"{x['name']} ({x['source']}): {x['pieces']} piece{'' if x['pieces'] == 1 else 's'} between or beside "
+            f"do-not-rip stretches, {x['length_m']:.2f} m in all.")
+
+
+def readme(plan, version, sets, flagged, dropped, short, cut_rows, move, year=None, marks=None):
     """The text of README.txt. year (four digits) and marks ({length_m, count, flagged}) are None when
     the export was made without `--year` and without `--cross-marks`."""
     rows, passes, stretches = sets
@@ -323,11 +340,14 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move, year=None, mar
             text.append("  The rows are cut in the same way (--cut-rows).")
         else:
             text.append("  Rows are planting lines and are exported whole. Do not rip along a row inside a stretch.")
-        text += [f"  {x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies in a do-not-rip stretch."
+        text += [f"  {x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies {NEAR}."
                  for x in flagged] or [f"  No row{' of this year' if year else ''} touches a stretch."]
     if dropped:
         text += ["", "Lines that were not exported"]
         text += [f"  {x['name']} ({x['source']}): {x['reason']}." for x in dropped]
+    if short:
+        text += ["", f"Pieces shorter than {MIN_PIECE_M:g} m that were left out"]
+        text += [f"  {short_text(x)}" for x in short]
     if marks:
         text += ["", "Cross marks",
                  f"  Every mark is a line of {marks['length_m']:g} m at right angles to its row, centred on the tree "
@@ -425,7 +445,7 @@ def main(argv=None):
     zone = (shapely.buffer(shapely.union_all(stretches.geometry.values), CLEARANCE_M + CUT_MARGIN_M, quad_segs=16)
             if len(stretches) else None)
     cut_rows = a.cut_rows or plan.use == "subsoiling"    # the rows of a subsoiling plan are ripped lines
-    flagged, dropped = [], []
+    flagged, dropped, short = [], [], []
     row_sources = []
     for r in plan.rows.itertuples():
         if numbers is not None and r.row_no not in numbers:
@@ -441,9 +461,9 @@ def main(argv=None):
         return [(f"{mark}{kind}{i:03d}", {"source": str(frame.id.iloc[j])}, frame.geometry.iloc[j])
                 for i, j in enumerate(order, 1)]
 
-    rows = guidance_lines(row_sources, zone if cut_rows else None, dropped)
-    ripped = guidance_lines(in_id_order(passes, "PASS"), zone, dropped)
-    kept_clear = guidance_lines(in_id_order(stretches, "NORIP"), None, [])
+    rows = guidance_lines(row_sources, zone if cut_rows else None, dropped, short)
+    ripped = guidance_lines(in_id_order(passes, "PASS"), zone, dropped, short)
+    kept_clear = guidance_lines(in_id_order(stretches, "NORIP"), None, [], [])
     if not rows:
         print("Error: the plan has no row to export.", file=sys.stderr)
         return common.CODE_CONDITION_FAILED
@@ -494,13 +514,15 @@ def main(argv=None):
                             tree=np.array([m["tree"] for m in crosses], dtype=np.int32))
         info.update({"do_not_rip": {"lines": len(kept_clear), "clearance_m": CLEARANCE_M}, "rows_cut": cut_rows,
                      "flagged_rows": flagged, "dropped": dropped})
+        if short:
+            info["short_pieces"] = short
         if year:
             info["year"] = year
         if marks:
             info["marks"] = marks
         (new / "guidance.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
-        (new / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, cut_rows, move, year,
-                                               marks), encoding="utf-8")
+        (new / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, short, cut_rows, move,
+                                               year, marks), encoding="utf-8")
         take_place(new, target)
     except (OSError, ValueError, RuntimeError) as error:    # pyogrio raises RuntimeError subclasses
         clear(new)
@@ -518,15 +540,19 @@ def main(argv=None):
         print(f"Planting year {year}: only rows {', '.join(map(str, sorted(numbers)))} of the plan's "
               f"{len(plan.rows)} rows, with the row numbers and ROW names of the whole plan.")
     row_kind = "ripped rows" if plan.use == "subsoiling" else "rows"
-    for kind, lines in ((row_kind, rows), ("plough passes", ripped)):
+    for kind, key, lines in ((row_kind, "rows", rows), ("plough passes", "passes", ripped)):
         if lines:
             print(f"{len(lines)} {kind}, ISOXML version {a.isoxml_version}; the longest line has "
-                  f"{max(len(x['lon_lat']) for x in lines)} points.")
+                  f"{info[key]['largest_point_count']} points, the file has {info[key]['taskdata_bytes']} bytes.")
     for x in flagged:
-        print(f"{x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies in a do-not-rip stretch; "
+        print(f"{x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies {NEAR}; "
               + ("the row is cut there." if cut_rows else "the row is exported whole, do not rip along it there."))
     for x in dropped:
         print(f"{x['name']} ({x['source']}) is not exported: {x['reason']}.")
+    if short:
+        print(f"Pieces shorter than {MIN_PIECE_M:g} m are left out:")
+    for x in short:
+        print(f"  {short_text(x)}")
     if marks:
         print(f"{marks['count']} cross marks of {mark_m:g} m in shapefile/marks.*. {places} {MARKS_NOTE}")
         if marks["flagged"]:
