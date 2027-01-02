@@ -19,9 +19,9 @@ extension". ISOXML 3 (`--isoxml-version 3`) has no such pattern and carries the 
 Safety. A plan that failed its checks is refused unless `--draft`; then every name starts with
 DRAFT. A plough pass never runs through a do-not-rip stretch: everything within 0.5 m of one is cut
 out and each remaining piece is its own line (`PASS012A`, `PASS012B`). Rows are planting lines and
-stay whole, but the length of each row in that zone is printed and recorded; `--cut-rows` cuts
-the rows like the passes. In a subsoiling plan the rows themselves are ripped: they are always cut.
-A piece of a cut line shorter than 1 m is left out, printed and recorded (`short_pieces`).
+stay whole, but the length of each row in a stretch or within 0.55 m of one is printed and recorded;
+`--cut-rows` cuts the rows like the passes. In a subsoiling plan the rows themselves are ripped: they
+are always cut. A piece of a cut line shorter than 1 m is left out, printed and recorded (`short_pieces`).
 
 One planting year. `--year Y` writes into `<out>/<name>-guidance-<Y>/` and exports only the rows that
 the species file gives to the year Y: `<species dir>/<name>-species.csv` with its column `year` (see
