@@ -12,7 +12,7 @@ prints the table and writes `<out>/<name>-area-table.csv` (`part,area_m2,area_ha
 
 The strip width is the full width of the ground that a tree row takes out of the alley, both sides of the
 row together: the strip that is not mown, grazed or cropped. A `row_setback_m` of the site file counts from
-the row to one side, so the strip is at least twice as wide. The plan does not hold it, so `--strip-width` is required and is
+the row to one side: if all of it is out of use, the strip is twice as wide. The plan does not hold it, so `--strip-width` is required and is
 never guessed.
 
 The parts. The workable land (`base/landform.gpkg|workable_area`, without the excluded land) is split

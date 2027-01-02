@@ -1,8 +1,11 @@
 """draw_planting: sheet size and scale, row numbers, legend and refusals of the printed drawing, on synthetic rows."""
 import csv
+import hashlib
 import json
 import math
 import re
+import sys
+from types import SimpleNamespace
 
 import pytest
 from shapely import LineString, Point, box
@@ -38,16 +41,17 @@ def sheets(html):
     return re.findall(r"<svg\b.*?</svg>", html, flags=re.S)
 
 
-def write_species(folder, codes, names, shift=0.0, name="long"):
+def write_species(folder, codes, names, shift=0.0, name="long", years=None):
     """The two files of the species tool, written by hand: one code per tree of the plan, in the
-    order of Plan.trees(); "" leaves the position empty."""
+    order of Plan.trees(); "" leaves the position empty. years ({row number: year}) adds the column
+    `year`, as the species tool does when the assignment has years."""
     trees = plan_io.load(folder, draft=True).trees()
     with open(folder / "result" / f"{name}-species.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(SPECIES_HEADER)
+        writer.writerow(SPECIES_HEADER + (["year"] if years else []))
         for t, code in zip(trees.itertuples(), codes, strict=True):
             writer.writerow([t.row_no, t.row, t.tree, code, f"{t.x + shift:.3f}", f"{t.y:.3f}",
-                             f"{t.lon:.7f}", f"{t.lat:.7f}"])
+                             f"{t.lon:.7f}", f"{t.lat:.7f}"] + ([years[t.row_no]] if years else []))
     with open(folder / "result" / f"{name}-planting-list.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(LIST_HEADER)
@@ -489,3 +493,266 @@ def test_marks_against_formulas_are_not_drawn(project):
     write_species(folder, ["'+C"] * 3, {"'+C": "'+ Crataegomespilus"})      # as the species tool writes them
     assert draw(folder) == 0
     assert "+C – + Crataegomespilus: 3" in page(folder) and "'" not in page(folder).split("<body>")[1]
+
+
+# --- The options of the field outputs: --year, --cross-marks, --strip-width -----------------------------
+
+# SHA-256 of the drawings of `plain_plan`, written by the tool as it was before these options came.
+DRAWING_BEFORE = {"dots, two sheets": "e615d9d0ed118619dfdfdbc76dd59b940e8be6cdbdbe0fbea62ef81ac853df63",
+                  "species": "43375c9c78ad7a5b99c3f9df516b2ada25bc9b8c62beb892c54b3d51cb572051"}
+
+
+def plain_plan(project):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    rows = {"K1": [line(60), LineString([(10, 70), (60, 75), (110, 90)])], "K2": [line(50, 20, 90)]}
+    return finished_plan(p, rows, tree_spacing_m=10.0, passes=[line(65)], do_not_rip=[line(60, 40, 60)])
+
+
+def test_without_the_new_options_the_drawing_keeps_its_bytes(project):
+    folder = plain_plan(project)
+    assert draw(folder, "--scale", 250) == 0
+    found = {"dots, two sheets": hashlib.sha256(page(folder).encode("utf-8")).hexdigest()}
+    count = len(plan_io.load(folder).trees())
+    write_species(folder, [("OAK", "WAL", "")[i % 3] for i in range(count)], {"OAK": "Oak", "WAL": "Walnut"})
+    assert draw(folder) == 0
+    found["species"] = hashlib.sha256(page(folder).encode("utf-8")).hexdigest()
+    assert found == DRAWING_BEFORE
+    assert [f.name for f in (folder / "result").glob("*.html")] == ["long-planting.html"]
+
+
+def year_plan(project, years=None):
+    """Four rows of 13 trees, two plough passes; rows 1 and 3 are planted in 2027."""
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(50), line(60), line(70), line(80)], tree_spacing_m=10.0,
+                           passes=[line(55), line(65)], do_not_rip=[line(60, 40, 60)])
+    write_species(folder, ["OAK", "WAL"] * 26, {"OAK": "Oak", "WAL": "Walnut"},
+                  years={1: "2027", 2: "2028", 3: "2027", 4: "2029"} if years is None else years)
+    return folder
+
+
+def test_year_draws_only_the_rows_of_that_year_with_their_numbers(project, capsys):
+    folder = year_plan(project)
+    assert draw(folder, "--year", 2027) == 0
+    assert not (folder / "result" / "long-planting.html").exists()      # a year never replaces the whole drawing
+    html = (folder / "result" / "long-planting-2027.html").read_text(encoding="utf-8")
+    rows = drawn_lines(html, "row")
+    assert len(rows) == 2
+    # The numbers are those of the whole plan: rows 1 and 3, at y = 50 and y = 70; nothing of rows 2 and 4.
+    assert {int(n) for n in re.findall(r'<text class="no" [^>]*>(\d+)</text>', html)} == {1, 3}
+    assert len(re.findall(r'<text class="no" ', html)) == 4
+    (south, north) = sorted(rows, key=lambda g: -g.coords[0][1])
+    assert south.coords[0][1] - north.coords[0][1] == pytest.approx(20.0 * 2.0, abs=0.01)      # 20 m at 1:500
+    assert html.count('<circle class="start" ') == 2 + 1
+    assert len(re.findall(r'<path class="tree s\d+ [fo]"', html)) == 26 + 2
+    assert "OAK – Oak: 14" in html and "WAL – Walnut: 12" in html      # OAK, WAL, OAK … from tree 1 of rows 1 and 3
+    assert len(drawn_lines(html, "pass")) == 2 and 'class="norip"' in html      # the plough passes stay
+    assert "Planting year 2027: 2 of the 4 rows of the plan" in words(html)
+    assert "Planting year 2027: only rows 1, 3 of the plan's 4 rows" in capsys.readouterr().out
+    # Another year is another file.
+    assert draw(folder, "--year", 2029) == 0
+    other = (folder / "result" / "long-planting-2029.html").read_text(encoding="utf-8")
+    assert {int(n) for n in re.findall(r'<text class="no" [^>]*>(\d+)</text>', other)} == {4}
+
+
+def test_year_that_no_row_has_names_the_years_that_exist(project, capsys):
+    folder = year_plan(project)
+    assert draw(folder, "--year", 2030) == 1
+    error = capsys.readouterr().err
+    assert "2030" in error and "2027, 2028, 2029" in error
+    assert draw(folder, "--year", "27") == 1 and "four digits" in capsys.readouterr().err
+    assert not list((folder / "result").glob("*.html"))
+
+
+def test_year_needs_the_year_column(project, capsys):
+    folder = year_plan(project)
+    write_species(folder, ["OAK"] * 52, {"OAK": "Oak"})      # assigned without years
+    assert draw(folder, "--year", 2027) == 1
+    error = capsys.readouterr().err
+    assert "year" in error and "long-species.csv" in error and "no planting year exists" in error
+    (folder / "result" / "long-species.csv").unlink()
+    assert draw(folder, "--year", 2027) == 1
+    assert "long-species.csv" in capsys.readouterr().err
+    # One row, two years: the file is not the species tool's.
+    write_species(folder, ["OAK"] * 52, {"OAK": "Oak"}, years={1: "2027", 2: "2028", 3: "2027", 4: "2029"})
+    file = folder / "result" / "long-species.csv"
+    file.write_text(file.read_text(encoding="utf-8").replace(",2029\n", ",2031\n", 1), encoding="utf-8")
+    assert draw(folder, "--year", 2027) == 1 and "row 4" in capsys.readouterr().err
+    assert not list((folder / "result").glob("*.html"))
+
+
+def ticks(sheet):
+    """The cross marks of a sheet as lines in sheet millimetres."""
+    (d,) = re.findall(r'<path class="mark" d="([^"]+)"', sheet)
+    assert re.findall(r'<path class="halo" d="([^"]+)"', sheet) == [d]
+    return [LineString([(float(a), float(b)), (float(c), float(e))])
+            for a, b, c, e in re.findall(r"M([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)", d)]
+
+
+def test_a_position_left_empty_gets_no_tick(project, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(50)], tree_spacing_m=10.0)
+    write_species(folder, ["OAK", ""] * 6 + ["OAK"], {"OAK": "Oak"})
+    assert draw(folder, "--cross-marks", 2, "--scale", 500) == 0
+    html = page(folder)
+    assert len(ticks(html)) == html.count('class="tree ') - 1 == 7      # one tree symbol is the legend's
+    assert "Cross mark at every tree: 2 m" in words(html) and "6 positions left empty" in words(html)
+    assert "7 cross marks" in capsys.readouterr().out
+
+
+def test_cross_marks_are_ticks_across_the_row_at_every_tree(project, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(50), LineString([(10, 60), (110, 90)])], tree_spacing_m=10.0)
+    trees = len(plan_io.load(folder).trees())
+    assert draw(folder, "--cross-marks", 2, "--scale", 500) == 0
+    html = page(folder)
+    found = ticks(html)
+    assert len(found) == trees == 13 + 11
+    rows = drawn_lines(html, "row")
+    dots = [Point(float(x), float(y)) for x, y in re.findall(r'<path class="tree plain f" d="M([\d.]+) ([\d.]+)', html)]
+    for tick in found:
+        assert tick.length == pytest.approx(2.0 * 2.0, abs=0.002)      # 2 m at 1:500 is 4 mm
+        centre = tick.interpolate(0.5, normalized=True)
+        assert min(centre.distance(dot) for dot in dots) < 0.002
+        row = min(rows, key=centre.distance)
+        (x0, y0), (x1, y1) = row.coords[0], row.coords[-1]
+        (a0, b0), (a1, b1) = tick.coords
+        assert abs((x1 - x0) * (a1 - a0) + (y1 - y0) * (b1 - b0)) / row.length / tick.length < 1e-3
+    assert "Cross mark at every tree place: 2 m across the row" in words(html) and "longer than" not in html
+    assert f"{trees} cross marks" in capsys.readouterr().out
+    assert_column_inside_frame(sheets(html)[0])
+
+    # A mark that is shorter than 1.5 mm on paper is drawn 1.5 mm long, and the legend says so.
+    assert draw(folder, "--cross-marks", 0.5, "--scale", 500) == 0
+    html = page(folder)
+    assert all(tick.length == pytest.approx(1.5, abs=0.002) for tick in ticks(html))
+    assert "0.5 m across the row, drawn 1.5 mm long (longer than to scale)" in words(html)
+    for bad in ("0", "-1", "wide", "nan", "1000"):
+        assert draw(folder, "--cross-marks", bad) == 1
+    assert "--cross-marks" in capsys.readouterr().err
+
+
+def test_cross_marks_of_a_year_and_marks_that_touch_are_printed(project, capsys):
+    folder = year_plan(project)
+    assert draw(folder, "--year", 2027, "--cross-marks", 30) == 0      # rows 20 m apart, land 60 m high
+    html = (folder / "result" / "long-planting-2027.html").read_text(encoding="utf-8")
+    assert len(ticks(html)) == 26
+    printed = capsys.readouterr().out
+    # Row 1 at y = 50 reaches 35…65: out of the land (from 40) and over row 2; row 3 reaches rows 2 and 4.
+    assert "Row 1, tree 1: touches row 2, leaves the land" in printed
+    assert "Row 3, tree 13: touches row 2, touches row 4" in printed
+    assert "Row 2" not in printed
+    assert draw(folder, "--plan", "long", "--cross-marks", 1) == 0
+    assert "touches" not in capsys.readouterr().out
+    finished_plan(project("a"), [line(60)], use="subsoiling")
+    assert draw(folder, "--cross-marks", 1) == 1
+    assert "no tree" in capsys.readouterr().err
+
+
+NOTICE = "This table is not proof of eligibility for any grant. Ask the paying agency."
+
+
+def stand_in(monkeypatch, result=None, error=None):
+    """A module in the place of area_table, with its contract: area_table(plan, strip_width_m), LABELS, NOTICE."""
+    calls = []
+
+    def area_table(plan, strip_width_m):
+        calls.append((plan.id, strip_width_m))
+        if error:
+            raise error
+        return result or {"parts": {"tree_strips": 1234.4, "alleys": 56789.0, "headlands": 2500.0, "unreached": 310.6},
+                          "workable_m2": 60834.0, "excluded": [("road <main>", 166.0)]}
+
+    labels = {"tree_strips": "Tree strips", "alleys": "Alleys", "headlands": "Headlands",
+              "unreached": "Ground no machine reaches"}
+    monkeypatch.setitem(sys.modules, "area_table", SimpleNamespace(area_table=area_table, LABELS=labels, NOTICE=NOTICE))
+    return calls
+
+
+def words(html):
+    """Every text of the drawing, joined: a long sentence is broken into lines."""
+    return " ".join(re.findall(r"<text[^>]*>([^<]*)</text>", html))
+
+
+def test_strip_width_shows_the_area_table_of_the_contract(project, monkeypatch, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60), line(80)], tree_spacing_m=10.0)
+    calls = stand_in(monkeypatch)
+    assert draw(folder, "--strip-width", "2.5") == 0
+    assert calls == [("long", 2.5)]
+    html, printed = page(folder), capsys.readouterr().out
+    expected = ["Tree strips: 1234 m² (0.12 ha)", "Alleys: 56789 m² (5.68 ha)", "Headlands: 2500 m² (0.25 ha)",
+                "Ground no machine reaches: 311 m² (0.03 ha)", "Workable area: 60834 m² (6.08 ha)",
+                "2.5 m", "road &lt;main&gt;: 166 m² (0.02 ha)", NOTICE]
+    for text in expected:
+        assert text in words(html), text
+        assert text.replace("&lt;", "<").replace("&gt;", ">") in printed, text
+    assert_column_inside_frame(sheets(html)[0])
+    for bad in ("0", "-2", "wide", "inf"):
+        assert draw(folder, "--strip-width", bad) == 1
+    assert "--strip-width" in capsys.readouterr().err and len(calls) == 1
+
+
+def test_area_table_is_imported_only_with_the_option(project, monkeypatch, capsys):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(60), line(80)], tree_spacing_m=10.0)
+    monkeypatch.setitem(sys.modules, "area_table", None)      # an import of it fails from here on
+    assert draw(folder) == 0
+    assert "Workable area" not in page(folder)
+    (folder / "result" / "long-planting.html").unlink()
+    assert draw(folder, "--strip-width", 3) == 1
+    assert "area_table" in capsys.readouterr().err
+    # What the table refuses is the tool's refusal, with its exit code.
+    stand_in(monkeypatch, error=plan_io.PlanError("The strips are wider than the rows are apart.", 1))
+    assert draw(folder, "--strip-width", 30) == 1
+    assert "wider than the rows" in capsys.readouterr().err
+    assert not (folder / "result" / "long-planting.html").exists()
+
+
+
+def test_cross_marks_are_cut_at_the_map_frame(project):
+    p = project("a")
+    land(p, 0, 40, 120, 100)
+    folder = finished_plan(p, [line(70), line(72)], tree_spacing_m=10.0)
+    assert draw(folder, "--cross-marks", 5, "--scale", 200) == 0
+    found = sheets(page(folder))
+    assert len(found) == 4
+    for sheet in found:
+        left, top, width, height = map(float, re.search(
+            r'<rect class="frame" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/>', sheet).groups())
+        frame = box(left, top, left + width, top + height).buffer(0.001)      # the file rounds to 0.001 mm
+        assert all(frame.covers(tick) for tick in ticks(sheet))
+    # The northern sheets end at y = 69 in the south, the southern ones at y = 71 in the north. A mark of 5 m
+    # is 25 mm at 1:200 and is cut there, and the marks of the row at y = 72, whose tree places are north of
+    # the southern sheets, reach them with 1.5 m = 7.5 mm.
+    assert sorted(round(tick.length, 1) for tick in ticks(found[2])) == [7.5] * 7 + [17.5] * 7
+    assert sorted(round(tick.length, 1) for tick in ticks(found[0])) == [17.5] * 7 + [25.0] * 7
+
+
+def test_a_species_keeps_its_symbol_in_the_drawing_of_a_year(project):
+    folder = year_plan(project)
+    codes = ["WAL"] * 13 + ["OAK"] * 13 + ["PEAR"] * 13 + ["OAK"] * 13      # rows 1 and 3 (2027) have no OAK
+    write_species(folder, codes, {"OAK": "Oak", "PEAR": "Wild pear", "WAL": "Walnut"},
+                  years={1: "2027", 2: "2028", 3: "2027", 4: "2029"})
+    assert draw(folder, "--year", 2027) == 0
+    html = (folder / "result" / "long-planting-2027.html").read_text(encoding="utf-8")
+    # Sorted codes of the whole species file: OAK s0, PEAR s1, WAL s2. One more of each is the legend sample.
+    assert [html.count(f'<path class="tree s{i} ') for i in range(3)] == [0, 13 + 1, 13 + 1]
+    assert "OAK" not in words(html)
+    assert "PEAR – Wild pear: 13" in words(html) and "WAL – Walnut: 13" in words(html)
+
+
+def test_area_table_of_a_year_says_that_it_covers_the_whole_plan(project, monkeypatch, capsys):
+    folder = year_plan(project)
+    stand_in(monkeypatch)
+    heading = "Areas of the whole plan, with tree strips 2.5 m wide"
+    assert draw(folder, "--year", 2027, "--strip-width", 2.5) == 0
+    html = (folder / "result" / "long-planting-2027.html").read_text(encoding="utf-8")
+    assert heading in words(html) and heading in capsys.readouterr().out
+    assert draw(folder, "--strip-width", 2.5) == 0
+    assert "Areas, with tree strips 2.5 m wide" in words(page(folder)) and "whole plan" not in words(page(folder))

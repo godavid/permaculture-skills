@@ -399,13 +399,22 @@ complete, so after a failed run the earlier export is still there, and it may be
 here; a third-party QGIS plugin under the GPL does that. Its link, the sources and the open risks are in
 [guidance-export.md](guidance-export.md).
 
+`--year 2027` exports only the rows of that planting year, into `<name>-guidance-2027/`. The rows keep the numbers and
+names of the whole plan, and all plough passes stay. It reads the `year` column of `<name>-species.csv` in the result
+folder, or in the folder given with `--species`. `--cross-marks 2` adds `shapefile/marks.*`: a line of 2 m across the
+row at every tree place. A position that the species file leaves empty gets no mark; without a species file every
+place gets one, and the output says so. The marks are left out of the ISOXML files, and a mark that touches another
+row or leaves the land is listed.
+
 ```bash
 bash <skill>/scripts/run.sh export_guidance keyline-plan --isoxml-version 4
 ```
 
 Exit codes: 0 written. 1: the input cannot be read, or the export cannot be written. 2: refused (no plan to use,
-a failed plan without `--draft`, or no row to export). For a failed plan the folder is `draft-<family>-guidance`
-and every line name starts with `DRAFT`.
+a failed plan without `--draft`, or no row to export). Also 1: `--year` without a species file or without a row of that
+year; a wrong `--cross-marks`, or one for rows whose positions are all left empty; a `--species` folder without the
+file; and, with `--year` or `--cross-marks`, species of another drawing. For a failed plan the folder is
+`draft-<family>-guidance` and every line name starts with `DRAFT`.
 
 ### `assign_species`: species of every tree and the nursery list
 
@@ -450,6 +459,11 @@ are plain dots, so run `assign_species` first; a `--species` folder without the 
 lines, the do-not-rip stretches say to lift the plough, and there are no trees and no species legend (species
 files are not read).
 
+`--year 2027` draws only the rows of that planting year into `<name>-planting-2027.html`; the scale, the sheets and the
+symbols stay those of the whole plan. `--cross-marks 2` draws a tick of 2 m across the row at every tree place that is not left empty, never
+shorter than 1.5 mm on paper. `--strip-width 4` puts the table of `area_table` on every sheet, for the whole plan also
+with `--year`. A subsoiling plan has no tree strips, so the option is refused there.
+
 ```bash
 bash <skill>/scripts/run.sh draw_planting keyline-plan --scale 500 --paper A3
 ```
@@ -457,15 +471,16 @@ bash <skill>/scripts/run.sh draw_planting keyline-plan --scale 500 --paper A3
 Exit codes: 0 done. 1: an unreadable folder or species file, a `--species` folder without the species file, species positions of
 another drawing, a wrong
 `--scale` or `--paper`, a scale that needs more than 1000 sheets, a legend that does not fit beside the map (the
-message names the papers and orientations that hold it, or says that none does), or a drawing that cannot be
-written. 2: no plan to use, for example a failed plan without `--draft`; with it the sheets are marked DRAFT.
+message names the papers and orientations that hold it, or says that none does), a `--year` without rows, a wrong
+`--cross-marks` or `--strip-width`, or a drawing that cannot be written. 2: no plan to use, for example a failed plan without `--draft`; with it the sheets are marked DRAFT.
 
 ### `area_table`: how the plan divides the land
 
 It splits the workable land into tree strips, alleys, headlands and land that no row reaches, prints the table and
 writes `<name>-area-table.csv` (`part,area_m2,area_ha`). `--strip-width` is the full width, in metres, of the ground
 that one tree row takes out of mowing, grazing or cropping, both sides of the row together. The plan does not hold it,
-so it is required: ask the user. A `row_setback_m` counts to one side only, so the strip is at least twice as wide. Every piece of ground counts once: headlands first, then tree strips, then alleys (the rest within half a row
+so it is required: ask the user. A `row_setback_m` counts to one side only: if all of it is out of use, the strip is
+twice as wide. Every piece of ground counts once: headlands first, then tree strips, then alleys (the rest within half a row
 spacing beside a row). Ground beyond the end of a row that is no headland counts as not reached. The four parts add up to the workable land. Excluded land is listed apart, by its reason. The areas
 are flat map areas. **The table is not proof of eligibility for any grant**: a scheme has its own definitions.
 

@@ -1,7 +1,7 @@
 """Writes the tree rows and plough passes of a finished plan as guidance lines for a tractor.
 
     bash <skill>/scripts/run.sh export_guidance <folder> [--plan <family or id>] [--draft]
-        [--out <dir>] [--isoxml-version 4|3] [--cut-rows]
+        [--out <dir>] [--isoxml-version 4|3] [--cut-rows] [--year Y] [--species <dir>] [--cross-marks M]
 
 It writes into `<out>/<name>-guidance/` (`<out>` is `<folder>/result` unless given):
 
@@ -22,17 +22,31 @@ out and each remaining piece is its own line (`PASS012A`, `PASS012B`). Rows are 
 stay whole, but the length of each row inside a stretch is printed and recorded; `--cut-rows` cuts
 the rows like the passes. In a subsoiling plan the rows themselves are ripped: they are always cut.
 
+One planting year. `--year Y` writes into `<out>/<name>-guidance-<Y>/` and exports only the rows that
+the species file gives to the year Y: `<species dir>/<name>-species.csv` with its column `year` (see
+cross_marks; `--species`, default `<folder>/result`). The rows keep the numbers and the `ROW` names of
+the whole plan; the plough passes all stay. Species of another drawing of the plan are refused, and a
+file without the column or without a row of that year is an error that names the years that exist.
+
+Cross marks. `--cross-marks M` adds `shapefile/marks.*` (`Name`, `row_no`, `tree`): at every tree place
+of the exported rows a line of M metres at right angles to the row, centred on the tree place. A
+position that the species file leaves empty gets no mark; without a species file every place gets one
+(`ROW003T012` is tree 12 of row 3). The marks are left out of ISOXML and of the row files, and they are
+not tried on a real display. A mark that touches another row or leaves the land is written like the
+others, printed, and listed in `guidance.json` (`marks.flagged`) and in `README.txt`.
+
 Not tested on a real display. The files follow the published ISOXML schema and open-source
 readers; `references/guidance-export.md` says what is sourced and what is our choice.
 
-Exit codes: 0 written; 1 the input cannot be read or the output cannot be written (an earlier export
-stays as it was); 2 refused (no usable plan, a failed plan
+Exit codes: 0 written; 1 the input cannot be read (also: no species file or no row for `--year`, a wrong
+`--cross-marks`) or the output cannot be written (an earlier export stays as it was); 2 refused (no usable plan, a failed plan
 without `--draft`, or no row left to export).
 """
 from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 import shutil
 import sys
 import warnings
@@ -46,6 +60,7 @@ from pyproj.transformer import Transformer, TransformerGroup
 import shapely
 
 import common
+import cross_marks
 import plan_io
 
 SOFTWARE, SOFTWARE_VERSION = "keyline-design", "1.0.0"
@@ -55,6 +70,8 @@ SIMPLIFY_M = 0.02      # vertices that move the line less than this are left out
 MAX_GAP_M = 3.0        # largest distance between two vertices of a curve
 NOT_TESTED = ("Not tested on a real display: these files follow the published ISOXML schema and open-source "
               "readers, but no tractor display or farm office software has loaded them.")
+MARKS_NOTE = ("The cross marks are in shapefile/marks.* only: they are left out of ISOXML and of the row files, "
+              "and they are not tried on a real display.")
 
 
 def letters(i):
@@ -239,7 +256,9 @@ def positions(move):
     return text
 
 
-def readme(plan, version, sets, flagged, dropped, cut_rows, move):
+def readme(plan, version, sets, flagged, dropped, cut_rows, move, year=None, marks=None):
+    """The text of README.txt. year (four digits) and marks ({length_m, count, flagged}) are None when
+    the export was made without `--year` and without `--cross-marks`."""
     rows, passes, stretches = sets
     ripped_rows = plan.use == "subsoiling"
     text = [
@@ -253,6 +272,10 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
     if plan.draft:
         text += ["DRAFT: this plan failed its checks. Every line name starts with DRAFT. Do not plant or rip "
                  "by these lines.", ""]
+    if year:
+        text += [f"Planting year {year}: only the {len({x['row_no'] for x in rows})} rows of this year, of the "
+                 f"plan's {len(plan.rows)} rows. They keep the row numbers and the ROW names of the whole plan. The "
+                 "plough passes are those of the whole plan.", ""]
     text += [
         "Files",
         f"  rows/TASKDATA/TASKDATA.XML      {len(rows)} {'ripped' if ripped_rows else 'tree'} rows, "
@@ -264,6 +287,8 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
         "  shapefile/                      " + ", ".join(
             name for name, lines in (("rows", rows), ("passes", passes), ("boundary", True), ("do_not_rip", stretches))
             if lines) + ": the same lines in WGS84 (EPSG:4326), for office software",
+        *([f"  shapefile/marks.*               {marks['count']} cross marks of {marks['length_m']:g} m at the tree "
+           "places, with Name, row_no and tree"] if marks else []),
         "  guidance.json                   the counts, the datum transformation and the row behind each line name",
         "",
         "Loading",
@@ -299,10 +324,22 @@ def readme(plan, version, sets, flagged, dropped, cut_rows, move):
         else:
             text.append("  Rows are planting lines and are exported whole. Do not rip along a row inside a stretch.")
         text += [f"  {x['name']} (row {x['source']}): {x['flagged_m']:.1f} m lies in a do-not-rip stretch."
-                 for x in flagged] or ["  No row touches a stretch."]
+                 for x in flagged] or [f"  No row{' of this year' if year else ''} touches a stretch."]
     if dropped:
         text += ["", "Lines that were not exported"]
         text += [f"  {x['name']} ({x['source']}): {x['reason']}." for x in dropped]
+    if marks:
+        text += ["", "Cross marks",
+                 f"  Every mark is a line of {marks['length_m']:g} m at right angles to its row, centred on the tree "
+                 "place.",
+                 "  ROW003T012 is tree 12 of row 3, counted from the start of the row.",
+                 f"  {marks['places']}",
+                 f"  {MARKS_NOTE}"]
+        if marks["flagged"]:
+            text.append("  These marks touch another row or leave the land. They are written like the others:")
+            text += [f"  {x['name']}: {', '.join(x['flags'])}" for x in marks["flagged"]]
+        else:
+            text.append("  No mark touches another row or leaves the land.")
     where, *better = positions(move)
     text += [
         "",
@@ -325,10 +362,53 @@ def main(argv=None):
     ap.add_argument("--cut-rows", action="store_true",
                     help="cut the rows at the do-not-rip stretches too (default: only the plough passes; "
                          "the rows of a subsoiling plan are ripped lines and are always cut)")
+    ap.add_argument("--year", metavar="Y", help="export only the rows that the species file gives to this planting "
+                                                "year, with the row numbers and ROW names of the whole plan")
+    ap.add_argument("--species", metavar="DIR", help="folder of <name>-species.csv, read for --year and --cross-marks "
+                                                     "(default: <folder>/result)")
+    ap.add_argument("--cross-marks", metavar="M", help="also write shapefile/marks.*: a line of M metres across the "
+                                                       "row at every tree place (left out of ISOXML)")
     a = ap.parse_args(argv)
     try:
+        year = None if a.year is None else cross_marks.year_of(a.year)
+        mark_m = None if a.cross_marks is None else cross_marks.length_of(a.cross_marks)
+        if a.species and not (year or mark_m):
+            raise plan_io.PlanError("--species is read only for --year and --cross-marks: give one of them, or "
+                                    "leave --species out.")
         plan = plan_io.load(a.folder, a.plan, a.draft)
         boundary, passes, stretches = plan.boundary, plan.passes, plan.do_not_rip
+        numbers, crosses = None, []      # the row numbers of --year, the marks of --cross-marks
+        places = ""                      # which tree places have a mark
+        if year or mark_m:
+            trees = plan.trees()
+            if not len(trees):
+                raise plan_io.PlanError("This plan has no trees, so it has no tree places for --cross-marks and no "
+                                        "planting years for --year.")
+            file = (Path(a.species) if a.species else plan.folder / "result") / f"{plan.name}-species.csv"
+            species = cross_marks.read_species(file.parent, plan.name, trees)
+            if species is None and year:
+                raise plan_io.PlanError(f"--year needs {file}, the species file of this plan with its column "
+                                        "year. Assign the species with years first, or give its folder with "
+                                        "--species.")
+            if species is None and a.species:
+                raise plan_io.PlanError(f"--species {a.species} is no folder with {file.name}, the species file of "
+                                        "this plan. Give the folder that assign_species wrote, or leave --species out.")
+            codes = np.array(species[0] if species else ["?"] * len(trees), dtype=object)
+            if year:
+                numbers = cross_marks.rows_of_year(species[2], trees, year, file)
+                kept = trees.row_no.isin(sorted(numbers)).to_numpy()
+                trees, codes = trees[kept], codes[kept]
+            if mark_m:
+                planted = codes != ""      # a position that the species file leaves empty gets no mark
+                if not planted.any():
+                    raise plan_io.PlanError(f"The species file {file} leaves every position of these rows empty, so "
+                                            "there is no tree place for --cross-marks. Leave --cross-marks out.")
+                crosses = cross_marks.marks(plan, mark_m, trees[planted])
+                left_empty = int((~planted).sum())
+                places = (f"{left_empty} position{'' if left_empty == 1 else 's'} that the species file leaves empty: "
+                          "no mark there." if species else
+                          "No species file was read: every tree place of the plan has a mark, also one that is to stay "
+                          "empty.")
     except plan_io.PlanError as error:
         return plan_io.fail(error)
     crs = plan.rows.crs
@@ -348,6 +428,8 @@ def main(argv=None):
     flagged, dropped = [], []
     row_sources = []
     for r in plan.rows.itertuples():
+        if numbers is not None and r.row_no not in numbers:
+            continue
         name = f"{mark}ROW{r.row_no:03d}"
         row_sources.append((name, {"source": r.id, "row_no": int(r.row_no)}, r.geometry))
         inside = r.geometry.intersection(zone).length if zone is not None else 0.0
@@ -370,12 +452,19 @@ def main(argv=None):
         for x in lines:
             x["lon_lat"] = wgs84(x.pop("xy"))
     polygons = [(polygon.area, shapely.transform(polygon, wgs84)) for polygon in shapely.get_parts(boundary)]
+    for m in crosses:
+        m["name"] = f"{mark}ROW{m['row_no']:03d}T{m['tree']:03d}"
+        m["lon_lat"] = wgs84(m.pop("xy"))
+    marks = {"length_m": mark_m, "count": len(crosses), "files": "shapefile/marks.*", "note": MARKS_NOTE, "places": places,
+             "flagged": [{key: m[key] for key in ("name", "row_no", "tree", "flags")} for m in crosses if m["flags"]]
+             } if mark_m else None
     site = f"{mark} {plan.site}".strip()
     srid = f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else None
 
-    target = plan.out_folder(a.out) / f"{plan.name}-guidance"
-    left = target.with_name(f"{plan.family}-guidance")
-    stale = plan.draft and left.is_dir()
+    ending = f"-guidance-{year}" if year else "-guidance"      # a year never takes the place of the whole export
+    target = plan.out_folder(a.out) / f"{plan.name}{ending}"
+    left = [f for f in (target.with_name(f"{plan.family}{e}") for e in dict.fromkeys((ending, "-guidance")))
+            if plan.draft and f.is_dir()]
     new = target.with_name(f".{target.name}.part")    # complete first, then it takes the place of the old folder
     try:
         clear(new)
@@ -398,11 +487,20 @@ def main(argv=None):
             write_lines(new / "shapefile" / "do_not_rip.shp", kept_clear)
         write_shapefile(new / "shapefile" / "boundary.shp", [f"{mark}BOUNDARY"],
                         [shapely.transform(boundary, wgs84)])
+        if crosses:
+            write_shapefile(new / "shapefile" / "marks.shp", [m["name"] for m in crosses],
+                            [shapely.LineString(m["lon_lat"]) for m in crosses],
+                            row_no=np.array([m["row_no"] for m in crosses], dtype=np.int32),
+                            tree=np.array([m["tree"] for m in crosses], dtype=np.int32))
         info.update({"do_not_rip": {"lines": len(kept_clear), "clearance_m": CLEARANCE_M}, "rows_cut": cut_rows,
                      "flagged_rows": flagged, "dropped": dropped})
+        if year:
+            info["year"] = year
+        if marks:
+            info["marks"] = marks
         (new / "guidance.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
-        (new / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, cut_rows, move),
-                                        encoding="utf-8")
+        (new / "README.txt").write_text(readme(plan, a.isoxml_version, sets, flagged, dropped, cut_rows, move, year,
+                                               marks), encoding="utf-8")
         take_place(new, target)
     except (OSError, ValueError, RuntimeError) as error:    # pyogrio raises RuntimeError subclasses
         clear(new)
@@ -413,9 +511,12 @@ def main(argv=None):
     print(NOT_TESTED)
     if plan.draft:
         print("DRAFT: the plan failed its checks. Do not plant or rip by these lines.")
-    if stale:
-        print(f"Warning: {left} holds the export of an earlier drawing that passed its checks. It is not "
+    for old in left:
+        print(f"Warning: {old} holds the export of an earlier drawing that passed its checks. It is not "
               "this drawing: delete it, or do not load it by mistake.")
+    if year:
+        print(f"Planting year {year}: only rows {', '.join(map(str, sorted(numbers)))} of the plan's "
+              f"{len(plan.rows)} rows, with the row numbers and ROW names of the whole plan.")
     row_kind = "ripped rows" if plan.use == "subsoiling" else "rows"
     for kind, lines in ((row_kind, rows), ("plough passes", ripped)):
         if lines:
@@ -426,6 +527,13 @@ def main(argv=None):
               + ("the row is cut there." if cut_rows else "the row is exported whole, do not rip along it there."))
     for x in dropped:
         print(f"{x['name']} ({x['source']}) is not exported: {x['reason']}.")
+    if marks:
+        print(f"{marks['count']} cross marks of {mark_m:g} m in shapefile/marks.*. {places} {MARKS_NOTE}")
+        if marks["flagged"]:
+            print(f"{len(marks['flagged'])} cross marks touch another row or leave the land; they are written like "
+                  "the others:")
+        for x in marks["flagged"]:
+            print(f"  {x['name']}: {', '.join(x['flags'])}")
     print("Positions: " + "\n".join(positions(move)))
     print(f"Written: {target} (read README.txt first)")
     return common.CODE_DONE
