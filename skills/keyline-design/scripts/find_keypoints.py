@@ -48,8 +48,10 @@ Algorithm:
      `excluded_areas`; the candidate still counts as workable and can be chosen).
   3. A: r(s) = gradient(s ... s + L) / gradient(s - L ... s), the gradient of the length L below
      over that of the length above (L = `keypoint.gradient_window_m`, full windows only). A
-     candidate is a local minimum below C with r < 1 and no minimum with a smaller r within L
-     (of the close minima from one flattening, r decides). Significant flattening:
+     candidate is a local minimum below C with r < 1; of the close minima within L from one
+     flattening, only one is kept: a significant one before any other (so a flattening within the
+     roughness never hides a significant one next to it), and among equals the smaller r.
+     Significant flattening:
      r <= `keypoint.a_significant_r_max` and a drop in gradient (above minus below, `drop_pct`) of
      at least the noise floor (`noise_floor_pct`): on a gentle floor a low ratio can be noise
      alone (experiment 8). The floor is `keypoint.a_noise_sigmas` standard errors of the drop,
