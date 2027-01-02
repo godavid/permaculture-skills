@@ -477,6 +477,24 @@ def test_without_years_a_leftover_yearly_list_is_named(project, capsys):
     assert "do not order from it: long-planting-list-2027.csv" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("years, code", [(None, 0), ({"1-3": 2027}, 1)])
+def test_a_folder_that_cannot_be_listed(project, monkeypatch, capsys, years, code):
+    folder = three_rows(project)
+    content = mixed(folder, **({"years": years} if years else {}))
+
+    def locked(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(assign_species.Path, "iterdir", locked)
+    assert run(folder, content) == code
+    printed = capsys.readouterr()
+    assert (folder / "result" / "long-species.csv").is_file()
+    if years:
+        assert "cannot be removed" in printed.err
+    else:
+        assert "cannot be searched for planting lists" in printed.out and "trees on" in printed.out
+
+
 def test_a_refused_run_removes_no_yearly_list(project, capsys):
     folder = three_rows(project)
     assert run(folder, mixed(folder, years={"1-2": 2027, "3": 2028})) == 0

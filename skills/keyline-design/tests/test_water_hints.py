@@ -43,12 +43,13 @@ def test_a_break_below_the_limit_gives_no_hint(tmp_path):
     assert project.warnings == []
 
 
-def test_a_gradient_that_rounds_to_the_limit_shows_a_second_decimal(tmp_path):
+@pytest.mark.parametrize("above, shown", [(17.62, "17.62"), (17.604, "17.604"), (17.66, "17.7")])
+def test_a_gradient_that_rounds_to_the_limit_shows_enough_decimals(tmp_path, above, shown):
     project = m.Project(tmp_path)
     project.decide("keypoints", ["V1-A1"])
-    m.steep_break_evidence(project, candidates(V1_A1=(17.62, 4.0)))
+    m.steep_break_evidence(project, candidates(V1_A1=(above, 4.0)))
     warning, = project.warnings
-    assert "falls 17.62% above it, more than the 17.6% warning slope" in warning
+    assert f"falls {shown}% above it, more than the 17.6% warning slope" in warning
 
 
 @pytest.mark.parametrize("chosen", ["V1-A1", "V1-B"])
@@ -104,6 +105,17 @@ def test_thinning_equals_an_independent_reading_of_the_rule():
     assert all(a.distance(b) > report.COLLECT_GAP_M for i, a in enumerate(kept.geometry) for b in kept.geometry.iloc[i + 1:])
 
 
+def test_thinning_compares_a_point_with_its_neighbours_only(monkeypatch):
+    rng = np.random.default_rng(3)
+    count = 3000
+    points = gpd.GeoDataFrame({"row_id": ["K1-k1"] * count, "s_m": np.arange(count, dtype=float)},
+                              geometry=[Point(p) for p in rng.uniform(-2000, 2000, (count, 2))])
+    calls, distance = [], Point.distance
+    monkeypatch.setattr(Point, "distance", lambda a, b: calls.append(1) or distance(a, b))
+    kept = report.thin_collect_points(points, gpd.GeoDataFrame({"id": []}, geometry=[]))
+    assert len(kept) > 2000 and len(calls) < 5 * count    # every pair would be millions
+
+
 def plan(family, **more):
     return dict(id=family, family=family, title=family.title(), about=f"About {family}.", ok=False,
                 min_radius_m=8., passes_m=None, **more)
@@ -140,14 +152,14 @@ def test_the_map_draws_each_plans_points_in_its_own_group(tmp_path, monkeypatch)
     assert "Water may slow and gather here" in groups["long"] and 'class="low"' not in svg
 
 
-def page(plans):
+def page(plans, lists=None):
     summary = dict(name="Site", sketch=False, recommended=None, recommendation="", warnings=[], avoided=[], reasons=[],
                    area_ha=4., slope_limit_pct=2., limits_changed=False, answers=dict(use="silvopasture"),
                    terrain=dict(name="made up", native_cell_m=1., licence="none"),
                    planner=dict(scripts_sha256="a" * 64, defaults_sha256="b" * 64),
                    low_check=dict(window_m=30., min_pct=.3),
                    collect_check=dict(window_m=30., deadband_pct=.02, gap_m=report.COLLECT_GAP_M), plans=plans)
-    return report.page(summary, "", 100., 100., "", {})
+    return report.page(summary, "", 100., 100., "", lists or {})
 
 
 def test_the_page_has_its_own_toggle_and_wording_for_collect_points(monkeypatch):
@@ -157,9 +169,19 @@ def test_the_page_has_its_own_toggle_and_wording_for_collect_points(monkeypatch)
     assert "'#show-collect', '.collect', 'hide-collect'" in html and ".hide-collect .collect{display:none}" in html
     long, water = (html.split(f'id="about-{name}"', 1)[1].split("</section>", 1)[0] for name in ("long", "water"))
     assert "water may slow and gather here" in long and "30 m along the row" in long and "0.02%" in long
-    assert "within 15 m of a valley floor" in long and "purple low points are a different measure" in long
+    assert "within 15 m of a valley floor" in long
+    assert "purple" not in long and "A dot does not show that water will stand." in long
     assert "slow and gather" not in water
     assert 'id="show-collect"' not in page([plan("long", collect_points=0)])
+
+
+def test_the_dots_are_told_from_the_purple_rings_only_where_the_plan_has_rings(monkeypatch):
+    monkeypatch.setattr(report, "compare", lambda *a: "")
+    html = page([plan("long", collect_points=3), plan("water", collect_points=2)], {"water": "<p>LIST</p>"})
+    long, water = (html.split(f'id="about-{name}"', 1)[1].split("</section>", 1)[0] for name in ("long", "water"))
+    assert "purple low points are a different measure" in water and "LIST" in water
+    assert "purple" not in long
+    assert all("Walk these places after rain.</p>" in text for text in (long, water))
 
 
 def test_the_care_notes_name_the_overflow():

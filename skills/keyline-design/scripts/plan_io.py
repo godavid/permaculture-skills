@@ -17,8 +17,8 @@ of one plan: after a redraw, or in another plan, the same number can be another 
 `fingerprint` says which drawing the numbers belong to.
 
 The files of a plan. `file_sha256` of the plan in `result/plan.json` lists the files that the run
-measured, with their checksums: `pattern.gpkg`, and `passes.gpkg` and `no-rip.gpkg` when the plan
-has them. A listed file that is missing, changed or without its layer is an error, never an empty
+measured, with their checksums: `pattern.gpkg`, `guidelines.gpkg` and `metrics.gpkg`, and `passes.gpkg` and
+`no-rip.gpkg` when the plan has them. A listed file that is missing, changed or without its layer is an error, never an empty
 layer: a lost `no-rip.gpkg` must not read as "no restriction". A file that is not listed is not part
 of the plan.
 

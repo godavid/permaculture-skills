@@ -466,7 +466,8 @@ def steep_break_evidence(project, points):
         above = p.gradient_above_pct
         if not above > limit:    # NaN: the slope window did not fit
             continue
-        digits = 2 if round(above, 1) == limit else 1
+        # Enough decimals that the printed slope is above the limit too.
+        digits = next((d for d in range(1, 9) if float(f"{above:.{d}f}") > limit), 9)
         project.warnings.append(
             f"{p.id}: this break lies on unusually steep ground. The valley floor falls {above:.{digits}f}% "
             f"above it, more than the {limit:g}% warning slope, and {p.gradient_below_pct:.1f}% below it. "

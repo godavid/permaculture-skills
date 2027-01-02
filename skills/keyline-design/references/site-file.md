@@ -281,6 +281,13 @@ positions along the bottom for a sufficient rise both ways. Height errors alone 
 signal. Short rows, the ends of rows and gaps in the terrain can leave dips undetected.
 A low point says nothing about how water leaves across the row.
 
+Orange dots on the map mark places where water may slow and gather. They are another measure than the purple
+rings. Measured over the whole slope window (30 m by default), the row stops falling and starts rising at the
+dot, each by more than `metrics.deadband_percent`. A change that small can be survey noise. The measure leaves out
+half a window at each row end and rows shorter than the window. The map leaves out dots within 15 m of a dot
+already shown, and within 15 m of a main valley line, where water gathers anyway. A dot does not show that water
+will stand.
+
 Open the list under the map for distances along each row, measured from its first vertex. The
 `row_lows` layer of the plan GeoPackage holds the same points in the project CRS when any are
 found. `left_rise_m` is the rise towards the start and `right_rise_m` towards the end. These field
