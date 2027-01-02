@@ -66,11 +66,12 @@ the others and listed in `README.txt` and `guidance.json`.
 - **Failed plan.** A plan that failed its checks is refused (exit 2, nothing written). With `--draft` it is
   written into a `draft-…` folder, every line name starts with `DRAFT`, and the README says DRAFT.
 - **Plough passes stop at do-not-rip stretches.** Everything within 0.5 m of a `do_not_rip` line is cut out of
-  every pass; each remaining piece is its own line. A pass of which nothing is left is dropped, printed and
-  recorded; the numbers of the other passes do not move. [choice: the 0.5 m]
+  every pass; each remaining piece is its own line. A piece shorter than 1 m is left out, printed and recorded
+  (`short_pieces`): it only clutters the line list of the display. A pass of which nothing is left is dropped,
+  printed and recorded; the numbers of the other passes do not move. [choice: the 0.5 m and the 1 m]
 - **Rows stay whole, but not silently.** Rows are planting lines, passes are rip lines [choice of this plan
-  design]. The length of each row inside a stretch is printed and recorded (`flagged_rows`), and the stretches
-  are exported, so that nobody rips along such a row without seeing it. `--cut-rows` cuts the rows like the passes.
+  design]. The length of each row that lies in a stretch or within 0.55 m of one is printed and recorded
+  (`flagged_rows`; 0.55 m is the 0.5 m above plus a small margin of the cut), and the stretches are exported, so that nobody rips along such a row without seeing it. `--cut-rows` cuts the rows like the passes.
 - **Rows of a subsoiling plan are always cut.** There the rows themselves are ripped, so they stop at do-not-rip
   stretches like the passes, with or without `--cut-rows`.
 - **Rows and passes are two task data sets**, so the operator does not pick from one mixed list [choice].

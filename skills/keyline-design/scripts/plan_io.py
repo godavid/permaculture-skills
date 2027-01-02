@@ -227,7 +227,8 @@ class Plan:
             raise PlanError(f"{path} cannot be read: {error}", 1) from None
         if digest != self._files[file]:
             raise PlanError(f"{path} cannot be read as the run left it: its checksum differs from the one in "
-                            "result/plan.json. Copy the run folder again, or run the design again.", 1)
+                            "result/plan.json. Opening the file in a GIS program can be enough to change it. "
+                            "Copy the run folder again, or run the design again.", 1)
         return path
 
     def _layer(self, file, name):

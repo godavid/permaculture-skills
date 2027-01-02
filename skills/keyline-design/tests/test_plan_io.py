@@ -169,6 +169,8 @@ def test_changed_rows_are_code_1_at_load(project):
     k.write_gpkg(folder / "plans/long/pattern.gpkg", "added_later", [{"id": "1"}], [k.level_geom(line(100))],
                  plan_io.load(folder).rows.crs)
     code_1(lambda: plan_io.load(folder), "pattern.gpkg")
+    with pytest.raises(plan_io.PlanError, match="Opening the file in a GIS program can be enough"):
+        plan_io.load(folder)
 
 
 def test_a_plan_without_the_list_of_its_files_is_code_1(project):
