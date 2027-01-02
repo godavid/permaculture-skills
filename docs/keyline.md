@@ -42,7 +42,9 @@ override every step.
 5. Redraw with the machine rules: full working width beside every row, every curve drivable.
 6. Measure every row: slope, direction of flow, spacing, clearance, radius. Reject what fails.
 7. Measure the whole length of every row again, ends included, for slope and water direction, and
-   mark the risky stretches. A plan with more than a quarter of risky length is never recommended.
+   mark the risky stretches. Parallel rows, the default since 2027-01-02, are recommended with their risky share
+   stated: the plough stays lifted there. In the water layout and for subsoiling, a plan with more than a quarter of
+   risky length is never recommended.
 8. Rank the plans and write the result: a map page, GeoPackage, KML, GPX and a stake-out table.
 9. On request, from the finished plan: numbered rows, guidance lines for a tractor (ISOXML and Shapefile, not
    tested on a real display), the species of every tree with a nursery list, a drawing to print at a true

@@ -30,6 +30,7 @@
 | `tree_spacing_m` | Distance between trees in a row | from the use |
 | `rip_between_rows_m` | Also plan plough passes between the rows, this far apart | no passes between rows |
 | `wind_from` | Direction the wind comes from, in degrees clockwise from true north (0 or 360 north, 90 east) | no wind comparison |
+| `layout` | `parallel`: rows at one fixed spacing along smoothed guidelines. `water`: rows follow the contour and are cut where a rip would lead water the wrong way, so their spacing is uneven | `parallel` |
 | `expert` | Fixed professional choices, see below | chosen by rule |
 
 For example, a 4 m machine and `"row_setback_m": 3.5` need at least 11 m between row centres.
@@ -46,6 +47,21 @@ If you give a wind direction, the comparison shows how much of each checked draw
 the wind. Each straight segment of a row counts by its mapped length if its axis is within 30°
 of perpendicular to the wind. The axis uses the mean of the two forward bearings on WGS84.
 The calculation excludes passes between rows. It does not estimate shelter or change the choice of plan.
+
+### Choose the layout
+
+**`parallel`** draws two plans: **Parallel rows** at the target spacing and **Wider alleys** with one more machine pass.
+Every row in a group is a copy of one guideline. Groups also keep the target distance from each other, less
+the spacing tolerance, so where two groups meet an alley can be wider, but
+narrower only within that tolerance. Guideline waves of 100 m are
+halved and shorter ones smoothed more (`bundle.straightness_m`), so the rows leave the contour in places. Nothing is cut
+for the water: the map marks the stretches that are too steep or lead water towards a valley, and the plough stays lifted
+there. Parallel rows is recommended when it passes the row checks, whatever its risky share, and the recommendation states
+that share. For `subsoiling` the rows are the rip lines, so only a plan with at most 25% risky length is recommended.
+
+**`water`** keeps the guidelines on the contour and compares up to five plans, as described under
+[Check why one drawing survived](#check-why-one-drawing-survived). Choose it when ripping along the rows matters more
+than alleys of one width. To compare the two layouts, run the same site file twice into different folders.
 
 ## Check the terrain before relying on a row
 
@@ -152,9 +168,9 @@ suits a site, a soil or a climate.
 
 Run once without `expert`, look at the candidates in `base/keypoint.gpkg` and the line ids in `base/guidelines.gpkg`, then
 fix what you want to change and run into a new folder. To move rows, change the keypoints, the valley threshold or the
-`bundle.*` settings. If the rows wave too much for the machine, set `bundle.straightness_m`: waves of this many metres
-are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. They then fall more
-steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
+`bundle.*` settings. How straight the rows run is set by `bundle.straightness_m`: waves of this many metres
+are halved, much shorter ones nearly vanish, and a value above 10 000 gives straight rows. The default is 100 for the
+`parallel` layout and 0, rows on the contour, for `water`. Straighter rows fall more steeply, so compare the risky length. Row spacing and machine size belong to the fields above, not to `settings`.
 
 ### Check an automatic keypoint
 
@@ -168,14 +184,15 @@ place. They do not vary the valley network or test a keypoint chosen by the expe
 ### Read the gaps in a finished plan
 
 `row_spacing_m` is the target inside a group of parallel rows. At the edge of a group, rows from different contours can
-come closer. The automatic minimum there is the larger of half the target and machine width plus 0.5 m, capped at
+come closer. The `parallel` layout allows no less than the target minus the spacing tolerance there. In the `water`
+layout the automatic minimum is the larger of half the target and machine width plus 0.5 m, capped at
 the target minus the spacing tolerance. The machine and both setbacks must fit even at row ends.
 If they need more than the target minus tolerance, that drawing cannot be used. The planner still
 tries the wider spacing. A fixed `bundle.wedge_min_spacing_m` must also leave enough room.
 Unlike that fixed setting, `row_setback_m` leaves the Minimum gap trial available.
 
 To require at least 24.5 m between
-groups at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
+groups of a `water` layout at a 25 m target with a 0.5 m tolerance, set `expert.settings` to `{"bundle.wedge_min_spacing_m": 24.5}`.
 Check the result again. Fewer rows may fit.
 
 If Water first passes the row checks but its closest pair is below the target minus tolerance,
@@ -203,7 +220,10 @@ row during fitting, in which case the point is in `unused_points`.
 
 ### Check why one drawing survived
 
-The planner tries two styles each for Long rows, Water first and Wider alleys. If both styles of a
+The `parallel` layout tries two styles each for Parallel rows and Wider alleys, and uses the rules in the next paragraph.
+The rest of this section is about the `water` layout.
+
+The planner tries two styles each for Parallel rows, Water first and Wider alleys. If both styles of a
 layout fail the row checks it tries a smoother pair. Minimum gap uses the selected Water first
 style once. Among passing drawings it keeps those at or below 25% risky length if any qualify. Within
 95% to 100% of the longest remaining length it prefers the smaller risky share, then the longer

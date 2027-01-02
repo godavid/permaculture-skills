@@ -16,7 +16,9 @@ between them dry out. Straight rows ignore this.
 **Keyline design** works with it. The Australian farmer P. A. Yeomans developed it in the 1950s. You find the spot in each
 valley where the steep part flattens out, the *keypoint*, and lay out the rows from there. The rows stay almost level. On
 suitable ground their slight fall leads water from the wet valley towards the drier ridge. Not every hill behaves so, which
-is why each row is checked. Trees, grazing animals and machines then share the same field.
+is why each row is checked. To keep the alleys even for machines, we draw the rows parallel, so parts of them leave the
+level line. The map marks where that is too steep or leads water the wrong way. Trees, grazing animals and machines then
+share the same field.
 
 Drawing such a plan by hand takes training, a good height map and a lot of patience. These skills let you start with
 an outline of your land and a few plain questions.
@@ -33,7 +35,8 @@ Liget is where we use the skills ourselves. These rows are a plan, not planted y
 
 ## What you get
 
-- **Up to five plans to choose from**, with a recommendation and the reason for it. If none is good enough, it says so.
+- **Parallel rows at one fixed distance**, so machines get alleys of one width. If you prefer, rows that are cut for the water.
+- **Plans to compare**, with a recommendation and the reason for it. If none is good enough, it says so.
 - **A map** that marks the risky stretches: too steep, or leading water the wrong way.
 - **Files for the field**: for your phone, for a GPS, for mapping software, and a list of points to mark out with stakes.
 - **If you ask for them**: guidance lines for a tractor (not yet tested on a real display), a drawing to print at a true

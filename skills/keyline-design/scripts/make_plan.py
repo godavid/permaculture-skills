@@ -56,6 +56,7 @@ MACHINES = {              # width and turning radius in metres when the user doe
     "silvopasture": (3.0, 6.0), "orchard": (2.5, 5.0), "alley": (6.0, 9.0), "subsoiling": (3.0, 6.0)}
 HAND = (1.0, 2.0)         # no machine: a person with a two-wheel tractor
 SPACING = {"silvopasture": 20.0, "orchard": 7.0, "alley": 24.0, "subsoiling": 6.0}
+LAYOUTS = ("parallel", "water")    # fixed alleys by default; rows cut for the water only on request
 TREES = {"silvopasture": 5.0, "orchard": 4.0, "alley": 6.0, "subsoiling": 5.0}
 
 
@@ -75,7 +76,7 @@ def number(site, name, default, low, high):
 def answers(site):
     """The user's answers completed with defaults, and a sentence for every default."""
     known = {"name", "boundary", "terrain", "use", "machine", "avoid", "row_spacing_m",
-             "tree_spacing_m", "row_setback_m", "rip_between_rows_m", "wind_from", "expert"}
+             "tree_spacing_m", "row_setback_m", "rip_between_rows_m", "wind_from", "layout", "expert"}
     if not isinstance(site, dict) or set(site) - known:
         raise SiteError("Unknown field in the site file: " + ", ".join(sorted(set(site) - known))
                         if isinstance(site, dict) else "The site file must be a JSON object.")
@@ -87,6 +88,9 @@ def answers(site):
     use = site.get("use") or "silvopasture"
     if not isinstance(use, str) or use not in SPACING:
         raise SiteError(f'"use" must be one of: {", ".join(SPACING)}.')
+    layout = site.get("layout", "parallel")
+    if not isinstance(layout, str) or layout not in LAYOUTS:
+        raise SiteError(f'"layout" must be one of: {", ".join(LAYOUTS)}.')
     why = [] if site.get("use") else ["Use was not given: planned as silvopasture (trees with grazing)."]
     setback = number(site, "row_setback_m", 0., 0, 100)
     machine = site.get("machine")
@@ -136,7 +140,7 @@ def answers(site):
     between = number(site, "rip_between_rows_m", None, 0.5, 100)
     wind = number(site, "wind_from", None, 0., 360.)
     name = "".join(c for c in str(site.get("name") or "My land") if c.isprintable()).strip()
-    a = dict(name=name or "My land", use=use, width=width, radius=radius,
+    a = dict(name=name or "My land", use=use, layout=layout, width=width, radius=radius,
              spacing=spacing, trees=trees, between=between, wind_from=wind)
     if setback:
         a["row_setback_m"] = setback
@@ -586,11 +590,11 @@ def choose_directions(project, expert):
 RUN_THROUGH = dict(bundle__water_rule_flag_only=True, bundle__separate_tree_row_and_rip=True)
 CUT_FOR_WATER = dict(bundle__water_rule_flag_only=False, bundle__separate_tree_row_and_rip=False)
 FAMILIES = {
-    "long": ("Long rows", "Rows run through, whatever the water does. The red stretches are too steep or lead water "
-             "towards a valley: do not rip there."),
+    "long": ("Parallel rows", "In each group every row is a copy of one guideline at the target spacing. Rows run through, "
+             "whatever the water does, unless an expert setting cuts them. The red stretches are too steep or lead water towards a valley: do not rip there."),
     "water": ("Water first", "Rows are cut where a ripped line would run too steeply or lead water into a valley. "
               "More and shorter rows, more turning."),
-    "wide": ("Wider alleys", "The better of the two initial layouts with one more machine pass between the rows. "
+    "wide": ("Wider alleys", "Rows drawn by the same rules, with one more machine pass between them. "
              "Fewer trees, less work in the rows."),
     "unfitted": ("Without local fitting", "Water first using the same sloping guides without local repairs "
                  "to the rows and headlands. Compare the keypoints that still have rows."),
@@ -603,6 +607,10 @@ SMOOTH = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=4.0, bundle__smoo
 ROUND = dict(bundle__curve_base_m=2.0, bundle__curve_margin_m=8.0, bundle__smoothing_sigma_m=15.0)
 STYLES = {"": (TIGHT, []), "fitted": (TIGHT, FIT), "smooth": (SMOOTH, []), "smooth-fitted": (SMOOTH, FIT),
           "round": (ROUND, []), "round-fitted": (ROUND, FIT)}
+
+
+def parallel(a):
+    return a.get("layout", LAYOUTS[0]) == "parallel"
 
 
 def required_gap(a):
@@ -618,9 +626,12 @@ def row_tolerance(tolerance):
 
 
 def bundle_gap(a, spacing, tolerance):
-    """Cap the preference, never the room needed by the machine and the rows."""
+    """Cap the preference, never the room needed by the machine and the rows.
+
+    Parallel rows keep the target between groups too, so that no alley is narrower than the others.
+    """
     tolerance = row_tolerance(tolerance)
-    preferred = max(a["width"] + 0.5, spacing / 2)
+    preferred = spacing if parallel(a) else max(a["width"] + 0.5, spacing / 2)
     # The drawer rejects impossible spacings per plan. The wider plan may still fit.
     return max(required_gap(a), min(preferred, spacing - tolerance))
 
@@ -827,10 +838,11 @@ def layout_checks(project, plan):
 
 
 def draw_all(project, a, workers):
-    """Try smoother styles where none passed, then test the water layout on a sloping guide."""
+    """Try smoother styles where none passed. Only the water layout also cuts rows and tests a sloping guide."""
     (project.folder / "config").mkdir(exist_ok=True)
     (project.folder / "plans").mkdir(exist_ok=True)
     results = []
+    initial_rules = {"long": RUN_THROUGH} if parallel(a) else {"long": RUN_THROUGH, "water": CUT_FOR_WATER}
 
     def family_round(rules):
         for styles in (("", "fitted"), ("smooth", "smooth-fitted"), ("round", "round-fitted")):
@@ -842,20 +854,20 @@ def draw_all(project, a, workers):
         if a.get("row_setback_m") and k.value(project.config, "bundle.wedge_min_spacing_m") > (
                 a["spacing"] - k.value(project.config, "metrics.row_spacing_tol_m") + 1e-9):
             reason = "The target minus tolerance cannot fit the minimum spacing between protected rows."
-            results.extend(dict(id=f, family=f, ok=False, error=reason, skip_reason=reason) for f in ("long", "water"))
+            results.extend(dict(id=f, family=f, ok=False, error=reason, skip_reason=reason) for f in initial_rules)
         else:
-            family_round({"long": RUN_THROUGH, "water": CUT_FOR_WATER})
+            family_round(initial_rules)
         initial = best(results)
         leader = recommend(initial)[0]
         # When only the wider spacing fits, there may be no earlier drawing to copy.
         fixed_flag = ("bundle.water_rule_flag_only" in project.fixed
                       and k.value(project.config, "bundle.water_rule_flag_only"))
-        fallback = RUN_THROUGH if fixed_flag else CUT_FOR_WATER
+        fallback = RUN_THROUGH if parallel(a) or fixed_flag else CUT_FOR_WATER
         family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), fallback)})
         if not initial:
-            base_name = FAMILIES["long" if fixed_flag else "water"][0]
-            about = (f"{base_name} with one more machine pass between the rows; neither initial layout could be "
-                     "drawn at the target spacing. Fewer trees, less work in the rows.")
+            base_name = FAMILIES["long" if parallel(a) or fixed_flag else "water"][0]
+            about = (f"{base_name} with one more machine pass between the rows; nothing could be drawn "
+                     "at the target spacing. Fewer trees, less work in the rows.")
             for r in results:
                 if r["family"] == "wide" and "about" in r:
                     r["about"] = about
@@ -1068,7 +1080,7 @@ def recommend(plans):
             water and water["risk_share"] < long["risk_share"] and water["length_m"] >= NEAR_LENGTH * long["length_m"]):
         pick, text = long, "Its rows are the simplest to work, and the water allows them."
     elif water and water["risk_share"] <= max(MAX_RISK, long["risk_share"] if long else 0):
-        pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of long rows, "
+        pick, text = water, (f"It has {water['length_m']:,.0f} m of rows, against {long['length_m']:,.0f} m of parallel rows, "
                              f"of which {risk_text(long['risk_share'])} would be too steep or lead water towards a valley."
                              if long else "Its rows were cut where a ripped line would misdirect the water.")
     if pick["risk_share"] > TOO_RISKY:
@@ -1086,6 +1098,38 @@ def recommend(plans):
     if pick["risk_share"] > 0:
         text += (f" In this plan {risk_text(pick['risk_share'])} of the length is too steep or leads water towards a valley. "
                  "It is marked red on the map: do not rip there.")
+    return pick["id"], text
+
+
+def recommend_parallel(plans, use):
+    """The requested layout: target spacing first, then the wider alleys. Risky stretches are marked, not cut."""
+    passing = {p["family"]: p for p in plans if p["ok"]}
+    eligible = [passing[family] for family in ("long", "wide") if family in passing]
+    if not eligible:
+        return None, "No plan passed the row checks. Treat all of them as drafts and look at the listed problems."
+    other = 'Set "layout" to "water" in the site file to compare rows that are cut for the water; their spacing is uneven.'
+    if use == "subsoiling":    # here the rows are the rip lines: a plan that is mostly lifted plough is no plan
+        least = min(eligible, key=lambda p: p["risk_share"])
+        eligible = [p for p in eligible if p["risk_share"] <= TOO_RISKY]
+        if not eligible:
+            return None, (f"No plan can be recommended for ripping. Even in the best one, {least['title']}, "
+                          f"{risk_text(least['risk_share'])} of the length is too steep or leads water towards a valley. {other}")
+    pick, share = eligible[0], eligible[0]["risk_share"]
+    if pick["family"] == "long":
+        text = "Its rows are parallel at the target spacing."
+    elif "long" in passing:
+        text = "Its rows are parallel, one machine pass wider. At the target spacing too much of the length is risky for ripping."
+    else:
+        text = "No drawing at the target spacing passed the row checks. These rows are parallel too, one machine pass wider."
+    closest = pick.get("layout", {}).get("closest_m")
+    if closest is not None:    # measured, as an expert can allow less room between groups
+        text += (f" The closest two rows are {closest:.1f} m apart, at a target of {pick['spacing_m']:g} m. "
+                 "Where groups of rows meet, the gap can be wider.")
+    if share > 0:
+        text += (f" In this plan {risk_text(share)} of the length is too steep or leads water towards a valley. "
+                 "It is marked red on the map: do not rip there.")
+    if not share <= TOO_RISKY:
+        text += " " + other
     return pick["id"], text
 
 
@@ -1199,6 +1243,12 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
                        "bundle.foreign_spacing_in_bundle_build": True,
                        "bundle.wedge_min_spacing_m": base_gap}.items():
         project.set(key, value)
+    if not parallel(a):    # this layout follows the contour; straighter guides would only cost it rows
+        project.set("bundle.straightness_m", 0.0)
+    elif not sketch and "bundle.straightness_m" not in settings:
+        project.reasons.append(
+            f"Waves of about {k.value(project.config, 'bundle.straightness_m'):g} m in a guideline are halved and shorter "
+            "ones smoothed more (bundle.straightness_m), so the rows are easier to drive.")
     if sketch:
         grid = 10.0
         for key, value in {"dem.max_cell_size_m": max(cell, info["native_cell_m"]) + 1, "dem.work_grid_m": grid,
@@ -1254,7 +1304,7 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
             tried = [r for r in results if not r.get("skip_reason") and r.get("error")]
             error = tried[0]["error"] if tried else results[0].get("error", "")
             raise SiteError("No plan could be drawn. " + error)
-        for family in sorted(set(FAMILIES) - {"gap", "unfitted"} - {p["family"] for p in plans}):
+        for family in sorted({r["family"] for r in results} - {p["family"] for p in plans}):
             error = next((r["error"] for r in results if r["family"] == family and "error" in r), "no row fits")
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')
         for plan in plans:
@@ -1269,7 +1319,7 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
                 project.reasons.append(trial["skip_reason"])
             else:
                 plans.append(trial)
-        choice, text = recommend(plans)
+        choice, text = recommend_parallel(plans, a["use"]) if parallel(a) else recommend(plans)
         for plan in plans:
             plan["risk_text"] = risk_text(plan["risk_share"])
             if a.get("row_setback_m"):

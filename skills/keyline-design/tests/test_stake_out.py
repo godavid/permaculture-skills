@@ -339,7 +339,7 @@ def test_bundle_row_z_plan_is_the_guideline_level(project):
     z_plan_m of a stake is level_m − skew · valley distance, not the DEM median along the row
     (the median would be wrong on a skewed line)."""
     p = b_project(project)
-    write_config(p, {"guidelines.skew_pct": 1.0})
+    write_config(p, {"guidelines.skew_pct": 1.0, "bundle.straightness_m": 0.0})
     write_guidelines(p, [CONTOUR_LINE], type_name="below_ridge")
     write_valley_distance(p, lambda x, y: np.abs(x))
     write_blocks(p, [box(-200, 180, 200, 240)], mode="bundle")

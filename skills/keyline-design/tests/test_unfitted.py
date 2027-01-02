@@ -126,7 +126,7 @@ def test_extra_drawing_has_its_own_files_and_does_not_replace_the_default(tmp_pa
     terrain(tmp_path)
     monkeypatch.setattr(m, "unfitted_trial", also_export)
     out = tmp_path / "out"
-    s = m.make(site(tmp_path), out, 2)
+    s = m.make(site(tmp_path, layout="water"), out, 2)
     saved = {p["family"]: p for p in s["plans"]}
     assert {"water", "gap", "unfitted"} <= saved.keys()
     assert plan_io.load(out).id == s["recommended"] != saved["unfitted"]["id"]

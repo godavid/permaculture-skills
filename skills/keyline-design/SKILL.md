@@ -6,7 +6,7 @@ license: MIT
 
 # Keyline design
 
-You turn a property outline into up to five finished row plans, each measured line by line, with a
+You turn a property outline into finished row plans, each measured line by line, with a
 recommendation and files for GPS and GIS. The scripts do the geometry. You ask, explain and warn.
 
 Talk to the user in their own language and in plain words. Explain a keyline term the first time you use it.
@@ -27,6 +27,9 @@ Ask these together, in one message. Offer the default so that "I don't know" is 
    as GeoJSON with the user.
 5. **How far apart should the rows and the trees be?** If they do not know, the machine decides the rows.
 
+Rows are parallel and keep one fixed distance by default, so that machines get alleys of one width. If the user would
+rather have rows cut and bent for the water, with uneven alleys, set `"layout": "water"`. Do not switch to it on your own.
+
 Ask also whether they already have a drone or lidar terrain model.
 
 If the terrain has to be downloaded, tell the user that the data provider receives the rectangle around the land.
@@ -46,7 +49,7 @@ It needs [`uv`](https://docs.astral.sh/uv/). The first run downloads the pinned 
 | Code | Meaning | What you do |
 |---|---|---|
 | 0 | A plan is recommended | Go to step 3 |
-| 2 | Plans were drawn, none can be recommended: a check failed, or too much of the length is risky | Explain the listed problems. Offer wider row spacing, a tighter-turning machine, or less ground to avoid, and run again |
+| 2 | Plans were drawn, none can be recommended: a check failed, or too much of the length is risky | Explain the listed problems. Offer wider row spacing, a tighter-turning machine, or less ground to avoid, and run again. For `subsoiling` with too much risky length, offer `"layout": "water"` |
 | 3 | Sketch only: the free terrain data are too coarse for rows | Show the sketch. Explain what a survey must deliver: [references/terrain-sources.md](references/terrain-sources.md). Never draw rows by hand on it |
 | 1 | An input is wrong | Fix what the message names |
 

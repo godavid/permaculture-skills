@@ -27,8 +27,8 @@ KNOWN_REASONS = {"conflict", "short_run", "headland", "valley_crossing", "gradie
 
 
 def bundle_input(project, **config):
-    """The inputs of the bundle pattern on surface `a` (as if steps 01–03 had run)."""
-    p = project("a", d0=10, config={**THRESHOLDS, **config},
+    """The inputs of the bundle pattern on surface `a` (as if steps 01–03 had run), with guides on the contour."""
+    p = project("a", d0=10, config={**THRESHOLDS, "bundle.straightness_m": 0.0, **config},
                 decisions={"keypoints": ["V1-A1"]})
     write_workable_area(p)
     write_valley_lines(p, [VALLEY])

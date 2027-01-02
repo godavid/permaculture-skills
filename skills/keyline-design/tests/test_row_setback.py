@@ -45,7 +45,7 @@ def test_default_spacing_uses_the_tolerance_that_the_expert_set():
 
 
 def test_raise_only_the_smaller_minimum(tmp_path):
-    a, _ = m.answers(dict(SITE, row_setback_m=3.5))
+    a, _ = m.answers(dict(SITE, row_setback_m=3.5, layout="water"))
     project = m.Project(tmp_path)
     for spacing, expected in [(20, 11), (24, 12)]:
         changes = m.plan_settings(project, a, m.CUT_FOR_WATER, "fitted", spacing)
@@ -71,15 +71,13 @@ def test_conflicting_request_before_reading_terrain(tmp_path, setback, fixed, me
 @pytest.mark.parametrize("fixed", [{}, {"bundle.water_rule_flag_only": True}])
 def test_only_the_wider_plan_fits(tmp_path, fixed):
     terrain(tmp_path)
-    file = site(tmp_path, row_setback_m=10, expert={"settings": fixed})
+    file = site(tmp_path, row_setback_m=10, layout="water", expert={"settings": fixed})
     folder = tmp_path / "out"
     assert m.main([str(file), "--out", str(folder), "--workers", "2"]) == (2 if fixed else 0)
     result = json.loads((folder / "result/plan.json").read_text(encoding="utf-8"))
     wide, = result["plans"]
     assert wide["family"] == "wide"
-    assert "better of the two initial layouts" not in wide["about"]
-    assert ("Long rows" if fixed else "Water first") in wide["about"]
-    assert "better of the two initial layouts" not in (folder / "result/map.html").read_text(encoding="utf-8")
+    assert ("Parallel rows" if fixed else "Water first") in wide["about"]
     if fixed:
         assert wide["risk_share"] > m.TOO_RISKY and result["recommended"] is None
     else:
