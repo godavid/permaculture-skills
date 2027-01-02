@@ -71,6 +71,10 @@ If many pieces become too short to use, compare that run with a second one using
 soil and storm. Add `--fewest-rip-pieces` alongside `--rip-budget-m`. This version takes the
 longest available pieces first and trims only those selected. Check the shortest piece, the spread
 of infiltration and the flow off the site. Fewer pieces may concentrate the work in one place.
+Before interpreting differences between the two allocations, check that both runs used the same
+grid size and alignment: each call fits its grid independently, and a shift or cell-size change
+that works with some strips can fail with others. Each `rain.md` records a grid fallback if one
+was needed.
 Neither comparison gives a driving or ripping route.
 
 When the soil or the storm is uncertain, run every plan over the chosen soil and its two neighbours, moist and wet,
