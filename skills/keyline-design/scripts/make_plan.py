@@ -112,7 +112,14 @@ def answers(site):
     if spacing is None:
         gap = max(2 * setback, 0.5 if use == "subsoiling" else 1.0)
         spacing = max(1, round(SPACING[use] / width)) * width + gap
-        why.append(f"Row spacing was not given: {spacing:g} m, a whole number of {width:g} m machine passes plus {gap:g} m.")
+        tol = float(tomllib.loads(DEFAULTS.read_text(encoding="utf-8"))["metrics"]["row_spacing_tol_m"]["value"]) if setback else 0.0
+        minimum = width + 2 * setback + tol
+        if setback and spacing < minimum:
+            spacing = minimum
+            why.append(f"Row spacing was not given: {spacing:g} m, enough for one {width:g} m pass, "
+                       f"both {setback:g} m setbacks and the {tol:g} m spacing tolerance.")
+        else:
+            why.append(f"Row spacing was not given: {spacing:g} m, a whole number of {width:g} m machine passes plus {gap:g} m.")
     if spacing < width + 0.5:
         raise SiteError(f"Row spacing ({spacing:g} m) must be at least the machine width plus 0.5 m "
                         f"({width + 0.5:g} m).")
@@ -834,6 +841,13 @@ def draw_all(project, a, workers):
                       and k.value(project.config, "bundle.water_rule_flag_only"))
         fallback = RUN_THROUGH if fixed_flag else CUT_FOR_WATER
         family_round({"wide": next((r["rule"] for r in results if r["id"] == leader), fallback)})
+        if not initial:
+            base_name = FAMILIES["long" if fixed_flag else "water"][0]
+            about = (f"{base_name} with one more machine pass between the rows; neither initial layout could be "
+                     "drawn at the target spacing. Fewer trees, less work in the rows.")
+            for r in results:
+                if r["family"] == "wide" and "about" in r:
+                    r["about"] = about
     water = next((r for r in initial if r["family"] == "water"), None)
     if (water and (not water["ok"] or water["risk_share"] > 0) and "guidelines.skew_pct" not in project.fixed
             and k.value(project.config, "guidelines.skew_pct") == 0
@@ -1226,7 +1240,9 @@ def make(site_file, out, workers, terrain_source="auto", reference=None):
         results = draw_all(project, a, workers)
         plans = best(results, project.reasons)
         if not plans:
-            raise SiteError("No plan could be drawn. " + results[0].get("error", ""))
+            tried = [r for r in results if not r.get("skip_reason") and r.get("error")]
+            error = tried[0]["error"] if tried else results[0].get("error", "")
+            raise SiteError("No plan could be drawn. " + error)
         for family in sorted(set(FAMILIES) - {"gap", "unfitted"} - {p["family"] for p in plans}):
             error = next((r["error"] for r in results if r["family"] == family and "error" in r), "no row fits")
             project.reasons.append(f'The plan "{FAMILIES[family][0]}" could not be drawn: {error.splitlines()[-1]}')

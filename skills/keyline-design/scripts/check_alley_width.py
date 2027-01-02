@@ -66,7 +66,9 @@ def main(argv=None):
         if error := common.crs_error(cfg, plan.rows.crs, "rows"):
             raise plan_io.PlanError(error, 1)
         report = measure(plan.rows, a.width, a.setback)
-        report.update(plan=plan.id, drawing=plan.fingerprint, draft=plan.draft)
+        ripping = plan.use == "subsoiling"
+        report.update(plan=plan.id, drawing=plan.fingerprint, draft=plan.draft,
+                      use=plan.use, line_kind="ripping_lines" if ripping else "tree_rows")
         name = f"{plan.name}-alley-width.json"
         out = plan.out_folder(a.out)
         plan_io.write_files(out, {name: json.dumps(report, indent=2, allow_nan=False) + "\n"})
@@ -75,10 +77,11 @@ def main(argv=None):
     except (ValueError, shapely.errors.GEOSException) as error:
         return plan_io.fail(plan_io.PlanError(str(error), 1))
     pair = report["closest"]
-    print(f"{plan.label} ({plan.fingerprint}): {len(report['shortfalls'])} row pairs below the requested width.")
+    kind, kinds = ("ripping line", "ripping lines") if ripping else ("row", "rows")
+    print(f"{plan.label} ({plan.fingerprint}): {len(report['shortfalls'])} {kind} pairs below the requested width.")
     # Do not round a submillimetre shortfall up to the requested width.
     places = 6 if EPS_M < pair["missing_m"] < .001 else 3
-    print(f"Closest pair: rows {pair['a']['row_no']} and {pair['b']['row_no']}, "
+    print(f"Closest pair: {kinds} {pair['a']['row_no']} and {pair['b']['row_no']}, "
           f"{pair['free_m']:.{places}f} m left after setbacks.")
     print(f"Check the route, ends, obstacles and turns separately. See {out / name}")
     return 0
